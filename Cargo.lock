@@ -960,6 +960,7 @@ dependencies = [
  "crust-mseed",
  "crust-plugin-sdk",
  "serde",
+ "socket2",
  "tempfile",
  "tokio",
  "toml",

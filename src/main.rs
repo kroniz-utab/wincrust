@@ -6,7 +6,7 @@
 mod config;
 mod fifo;
 
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -16,17 +16,20 @@ use std::time::Duration;
 use crust_config::CrustRoot;
 use crust_logging::{extract_logging_level, init_daemon_tracing};
 use crust_plugin_sdk::{PluginContext, PluginHooks, PluginRuntime, log_structured};
+use socket2::SockRef;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
-use win2sl_ingest::{ChannelTableHandle, IngestEngine, IngestMetrics};
+use win2sl_codec::ChannelTable;
+use win2sl_ingest::{ChannelTableHandle, IngestConfig, IngestEngine, IngestMetrics};
 
 use crate::config::{Receiver, WincrustConfig};
 use crate::fifo::Delivery;
 
 const PLUGIN_NAME: &str = "wincrust";
 const SUMMARY_INTERVAL: Duration = Duration::from_secs(60);
-/// Below the Supervisor's 15 s stop grace, so buffered records are drained or reported lost.
+/// Below the 15 s stop grace set in defaults.toml, so buffered records are reported lost before
+/// the Supervisor SIGKILLs us.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn log(level: &str, msg: &str) {
@@ -61,15 +64,18 @@ impl Running {
     fn log_summary(&self) {
         let m = self.metrics.snapshot();
         let written = self.delivery.written.load(Ordering::Relaxed);
+        let dropped = self.delivery.dropped.load(Ordering::Relaxed);
         let connected = self.delivery.connected.load(Ordering::Relaxed);
         log(
             if connected { "INFO" } else { "WARN" },
             &format!(
-                "receiver '{}' totals: packets={} records_sent={written} buffered={} \
+                "receiver '{}' totals: packets={} records_sent={written} buffered={} dropped={dropped} \
                  unmapped={} late={} duplicate={} errors={} seedcrust={}",
                 self.name,
                 m.packets_received,
-                m.records_packed.saturating_sub(written),
+                m.records_packed
+                    .saturating_sub(written)
+                    .saturating_sub(dropped),
                 m.unmapped_channels,
                 m.late_drops,
                 m.duplicate_seconds + m.duplicate_resends,
@@ -80,30 +86,76 @@ impl Running {
     }
 }
 
-/// Run all Receivers until `stop` fires, then flush what is buffered.
-async fn serve(
-    receivers: Vec<Receiver>,
-    fifo_path: &Path,
-    mut stop: mpsc::UnboundedReceiver<()>,
-) -> Result<(), String> {
-    let fifo_path: Arc<Path> = fifo_path.into();
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let mut engines = JoinSet::new();
-    let mut writers = JoinSet::new();
-    let mut running = Vec::with_capacity(receivers.len());
+/// A Receiver whose UDP socket is already bound, before any task starts.
+struct BoundReceiver {
+    name: String,
+    ingest: IngestConfig,
+    table: ChannelTable,
+    socket: UdpSocket,
+}
+
+/// Bind every Receiver's socket with exclusive (no `SO_REUSEADDR`) std sockets.
+///
+/// Runs before the control socket is bound, so a port conflict rejects the whole config
+/// instead of leaving some Receivers running.
+fn bind_receivers(receivers: Vec<Receiver>) -> Result<Vec<BoundReceiver>, String> {
+    let mut bound = Vec::with_capacity(receivers.len());
     for Receiver {
         name,
         ingest,
         table,
     } in receivers
     {
+        let addr: SocketAddr = ingest.bind_addr;
+        let socket =
+            UdpSocket::bind(addr).map_err(|e| format!("receiver '{name}': udp://{addr}: {e}"))?;
+        SockRef::from(&socket)
+            .set_recv_buffer_size(ingest.so_rcvbuf_bytes)
+            .map_err(|e| format!("receiver '{name}': udp://{addr}: SO_RCVBUF: {e}"))?;
+        socket
+            .set_nonblocking(true)
+            .map_err(|e| format!("receiver '{name}': udp://{addr}: {e}"))?;
+        bound.push(BoundReceiver {
+            name,
+            ingest,
+            table,
+            socket,
+        });
+    }
+    Ok(bound)
+}
+
+/// Run all Receivers until `stop` fires, then flush what is buffered.
+async fn serve(
+    receivers: Vec<BoundReceiver>,
+    fifo_path: &Path,
+    buffer_records: usize,
+    mut stop: mpsc::UnboundedReceiver<()>,
+) -> Result<(), String> {
+    let fifo_path: Arc<Path> = fifo_path.into();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut engines = JoinSet::new();
+    let mut pumps = JoinSet::new();
+    let mut writers = JoinSet::new();
+    let mut running = Vec::with_capacity(receivers.len());
+    for BoundReceiver {
+        name,
+        ingest,
+        table,
+        socket,
+    } in receivers
+    {
         let addr = ingest.bind_addr;
-        // The engine binds with SO_REUSEADDR, which would silently share a port already in use.
-        UdpSocket::bind(addr).map_err(|e| format!("receiver '{name}': udp://{addr}: {e}"))?;
         let channels = table.entries().len();
-        let (rx, metrics, engine) =
-            IngestEngine::spawn(ingest, ChannelTableHandle::new(table), shutdown_rx.clone())
-                .map_err(|e| format!("receiver '{name}': udp://{addr}: {e}"))?;
+        let socket = tokio::net::UdpSocket::from_std(socket)
+            .map_err(|e| format!("receiver '{name}': udp://{addr}: {e}"))?;
+        let (rx, metrics, engine) = IngestEngine::spawn_with_socket(
+            ingest,
+            socket,
+            ChannelTableHandle::new(table),
+            shutdown_rx.clone(),
+        )
+        .map_err(|e| format!("receiver '{name}': udp://{addr}: {e}"))?;
         log(
             "INFO",
             &format!("receiver '{name}' listening on udp://{addr} with {channels} channel(s)"),
@@ -111,10 +163,17 @@ async fn serve(
         let engine_name = name.clone();
         engines.spawn(async move { (engine_name, engine.await) });
         let delivery = Arc::new(Delivery::default());
+        let (buffered_tx, buffered_rx) = mpsc::channel(buffer_records);
+        pumps.spawn(fifo::pump(
+            name.clone(),
+            rx,
+            buffered_tx,
+            Arc::clone(&delivery),
+        ));
         writers.spawn(fifo::forward(
             name.clone(),
             Arc::clone(&fifo_path),
-            rx,
+            buffered_rx,
             Arc::clone(&delivery),
         ));
         running.push(Running {
@@ -133,6 +192,9 @@ async fn serve(
             Some(ended) = engines.join_next() => {
                 return Err(format!("receiver stopped unexpectedly: {ended:?}"));
             }
+            Some(ended) = pumps.join_next() => {
+                return Err(format!("buffer pump stopped unexpectedly: {ended:?}"));
+            }
             Some(ended) = writers.join_next() => {
                 return Err(format!("FIFO writer stopped unexpectedly: {ended:?}"));
             }
@@ -143,6 +205,7 @@ async fn serve(
     let _ = shutdown_tx.send(true);
     let drained = tokio::time::timeout(DRAIN_TIMEOUT, async {
         while engines.join_next().await.is_some() {}
+        while pumps.join_next().await.is_some() {}
         while writers.join_next().await.is_some() {}
     })
     .await;
@@ -170,6 +233,7 @@ fn run() -> Result<(), String> {
             "no [[receivers]] configured; idle. Add them to etc/plugins/wincrust.toml and restart",
         );
     }
+    let receivers = bind_receivers(receivers)?;
 
     let (shutdown, stop) = mpsc::unbounded_channel();
     let mut runtime =
@@ -188,7 +252,12 @@ fn run() -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| format!("failed to build tokio runtime: {e}"))?
-        .block_on(serve(receivers, &root.path().join(&cfg.fifo_path), stop))
+        .block_on(serve(
+            receivers,
+            &root.path().join(&cfg.fifo_path),
+            cfg.buffer_records as usize,
+            stop,
+        ))
 }
 
 fn main() -> ExitCode {
@@ -198,5 +267,40 @@ fn main() -> ExitCode {
             log("ERROR", &err);
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn receiver(name: &str, bind: SocketAddr) -> Receiver {
+        Receiver {
+            name: name.to_string(),
+            ingest: IngestConfig {
+                bind_addr: bind,
+                ..IngestConfig::default()
+            },
+            table: ChannelTable::default(),
+        }
+    }
+
+    #[test]
+    fn occupied_port_for_second_receiver_fails_naming_it() {
+        let occupied = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let occupied_addr = occupied.local_addr().unwrap();
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let first_addr = probe.local_addr().unwrap();
+        drop(probe);
+
+        let receivers = vec![receiver("a", first_addr), receiver("b", occupied_addr)];
+        let Err(err) = bind_receivers(receivers) else {
+            panic!("expected the occupied port to be rejected");
+        };
+        assert!(err.contains("receiver 'b'"), "{err}");
+        assert!(err.contains(&occupied_addr.to_string()), "{err}");
+        // Binding failed before anything started, so the first socket was released.
+        UdpSocket::bind(first_addr).unwrap();
+        drop(occupied);
     }
 }

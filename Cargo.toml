@@ -16,6 +16,7 @@ crust-logging = { path = "../seedcrust/crates/crust-logging" }
 win2sl-codec = { path = "../win2sc/crates/win2sl-codec" }
 win2sl-ingest = { path = "../win2sc/crates/win2sl-ingest" }
 serde = { version = "1", features = ["derive"] }
+socket2 = "0.6"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
 
 [dev-dependencies]

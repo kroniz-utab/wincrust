@@ -64,6 +64,10 @@ impl WincrustConfig {
         let mut ports: HashMap<u16, &str> = HashMap::new();
         let mut streams: HashMap<String, String> = HashMap::new();
         let mut out = Vec::with_capacity(self.receivers.len());
+        // tokio panics on a zero-capacity channel, so reject it before any Receiver starts.
+        if self.buffer_records == 0 {
+            return Err("buffer_records must be at least 1".into());
+        }
         for rx in &self.receivers {
             let name = rx.name.as_str();
             if name.trim().is_empty() {
@@ -95,7 +99,6 @@ impl WincrustConfig {
             let ingest = IngestConfig {
                 bind_addr: SocketAddr::new(rx.bind, rx.port),
                 tz_offset,
-                channel_capacity: self.buffer_records as usize,
                 mapping_options: ChannelMappingOptions {
                     default_network: default_network.to_string(),
                     ..ChannelMappingOptions::default()
@@ -147,6 +150,10 @@ impl WincrustConfig {
 }
 
 fn load_map(path: &Path) -> Result<ChannelTable, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let table = ChannelTable::parse_win2sl_map_bytes(&bytes)
         .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -263,11 +270,7 @@ mod tests {
         rejects(&A.replace("['0.map']", "[]"), &[ok], "at least one file");
         rejects(&format!("{A}prot = 3\n"), &[ok], "prot");
         rejects(&format!("{A}tz_offset = 'WIB'\n"), &[ok], "tz_offset");
-        rejects(
-            &format!("buffer_records = 0\n{A}"),
-            &[ok],
-            "channel_capacity",
-        );
+        rejects(&format!("buffer_records = 0\n{A}"), &[ok], "buffer_records");
         rejects(
             &format!("default_network = 'ABC'\n{A}"),
             &[ok],
@@ -276,9 +279,60 @@ mod tests {
     }
 
     #[test]
+    fn map_that_is_a_fifo_is_rejected_without_hanging() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("0.map");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let root = dir.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = toml::from_str::<WincrustConfig>(A)
+                .map_err(|e| e.to_string())
+                .and_then(|cfg| cfg.load_receivers(&root));
+            let _ = tx.send(result);
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("load_receivers blocked on FIFO map");
+        let err = result.unwrap_err();
+        assert!(err.contains("0.map"), "{err}");
+        assert!(err.contains("not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn map_relative_symlink_to_regular_file_works() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("real.map"), "0A01 IA.AAA BHZ").unwrap();
+        std::os::unix::fs::symlink("real.map", dir.path().join("0.map")).unwrap();
+        let cfg: WincrustConfig = toml::from_str(A).unwrap();
+        let rx = cfg.load_receivers(dir.path()).unwrap();
+        assert_eq!(rx.len(), 1);
+    }
+
+    #[test]
+    fn buffer_records_must_be_at_least_one() {
+        let err = load("buffer_records = 0\n", &[]).unwrap_err();
+        assert!(err.contains("buffer_records"), "{err}");
+        // The engine keeps its own default capacity; buffer_records belongs to the pump.
+        let rx = load("buffer_records = 5\n", &[]).unwrap();
+        assert!(rx.is_empty());
+    }
+
+    #[test]
     fn shipped_files_are_valid() {
         let cfg: WincrustConfig = toml::from_str(include_str!("../defaults.toml")).unwrap();
         assert!(cfg.receivers.is_empty());
+        let raw: toml::Value = toml::from_str(include_str!("../defaults.toml")).unwrap();
+        assert_eq!(
+            raw["supervisor"]["stop_grace_timeout_secs"].as_integer(),
+            Some(15)
+        );
         let cfg = format!("default_network = 'IA'\n{A}");
         load(&cfg, &[include_str!("../examples/wincrust.map")]).unwrap();
     }
