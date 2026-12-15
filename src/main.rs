@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::MissedTickBehavior;
 use win2sl_codec::ChannelTable;
-use win2sl_ingest::{ChannelTableHandle, IngestConfig, IngestEngine, IngestMetrics};
+use win2sl_ingest::{ChannelTableHandle, IngestConfig, IngestEngine, IngestError, IngestMetrics};
 
 use crate::config::{Receiver, WincrustConfig};
 use crate::fifo::Delivery;
@@ -143,6 +143,28 @@ fn unexpected_end(what: &str, ended: Result<(), JoinError>) -> String {
     }
 }
 
+type Engines = JoinSet<(String, Result<Result<(), IngestError>, JoinError>)>;
+
+/// Wait for the first Receiver, pump or writer task to end and say what happened.
+/// Never returns while there are no tasks, so an idle wincrust stays up.
+async fn first_failure(
+    engines: &mut Engines,
+    pumps: &mut JoinSet<()>,
+    writers: &mut JoinSet<()>,
+) -> String {
+    tokio::select! {
+        Some(ended) = engines.join_next() => match ended {
+            Ok((name, Ok(Ok(())))) => format!("receiver '{name}' stopped unexpectedly"),
+            Ok((name, Ok(Err(err)))) => format!("receiver '{name}' failed: {err}"),
+            Ok((name, Err(err))) => unexpected_end(&format!("receiver '{name}'"), Err(err)),
+            Err(err) => unexpected_end("receiver", Err(err)),
+        },
+        Some(ended) = pumps.join_next() => unexpected_end("buffer pump", ended),
+        Some(ended) = writers.join_next() => unexpected_end("FIFO writer", ended),
+        else => std::future::pending().await,
+    }
+}
+
 /// Run all Receivers until `stop` fires, then flush what is buffered.
 async fn serve(
     receivers: Vec<BoundReceiver>,
@@ -152,7 +174,7 @@ async fn serve(
 ) -> Result<(), String> {
     let fifo_path: Arc<Path> = fifo_path.into();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let mut engines = JoinSet::new();
+    let mut engines = Engines::new();
     let mut pumps = JoinSet::new();
     let mut writers = JoinSet::new();
     let mut running = Vec::with_capacity(receivers.len());
@@ -207,20 +229,7 @@ async fn serve(
     loop {
         tokio::select! {
             _ = stop.recv() => break,
-            Some(ended) = engines.join_next() => {
-                return Err(match ended {
-                    Ok((name, Ok(Ok(())))) => format!("receiver '{name}' stopped unexpectedly"),
-                    Ok((name, Ok(Err(err)))) => format!("receiver '{name}' failed: {err}"),
-                    Ok((name, Err(err))) => format!("receiver '{name}' panicked: {err}"),
-                    Err(err) => unexpected_end("receiver", Err(err)),
-                });
-            }
-            Some(ended) = pumps.join_next() => {
-                return Err(unexpected_end("buffer pump", ended));
-            }
-            Some(ended) = writers.join_next() => {
-                return Err(unexpected_end("FIFO writer", ended));
-            }
+            failure = first_failure(&mut engines, &mut pumps, &mut writers) => return Err(failure),
             _ = summary.tick() => running.iter().for_each(Running::log_summary),
         }
     }
@@ -328,20 +337,26 @@ mod tests {
         drop(occupied);
     }
 
-    /// A task that ended on its own is named, with the reason when there is one.
+    /// Any task ending on its own ends `serve` with an error naming it, so the Supervisor restarts us.
     #[tokio::test]
-    async fn unexpected_end_names_the_part_and_why() {
+    async fn first_failure_names_the_task_and_why() {
+        let (mut engines, mut pumps, mut writers) =
+            (Engines::new(), JoinSet::new(), JoinSet::new());
+        engines.spawn(std::future::pending());
+        writers.spawn(std::future::pending());
+        pumps.spawn(async {});
         assert_eq!(
-            unexpected_end("buffer pump", Ok(())),
+            first_failure(&mut engines, &mut pumps, &mut writers).await,
             "buffer pump stopped unexpectedly"
         );
-        let panicked = tokio::spawn(async { panic!("boom") }).await;
-        let msg = unexpected_end("FIFO writer", panicked);
+        writers.spawn(async { panic!("boom") });
+        let msg = first_failure(&mut engines, &mut pumps, &mut writers).await;
         assert!(msg.starts_with("FIFO writer panicked"), "{msg}");
         assert!(msg.contains("boom"), "{msg}");
-        let cancelled = tokio::spawn(std::future::pending::<()>());
-        cancelled.abort();
-        let msg = unexpected_end("receiver", cancelled.await);
-        assert!(msg.starts_with("receiver stopped unexpectedly"), "{msg}");
+        engines.spawn(async { ("a".to_string(), Ok(Ok(()))) });
+        assert_eq!(
+            first_failure(&mut engines, &mut pumps, &mut writers).await,
+            "receiver 'a' stopped unexpectedly"
+        );
     }
 }

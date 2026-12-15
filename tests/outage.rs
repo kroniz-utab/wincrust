@@ -8,7 +8,7 @@ use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use common::*;
 
@@ -50,13 +50,6 @@ fn win_packet(pkt_no: u8, second: i64, channels: &[(u16, i32)]) -> Vec<u8> {
     win2sl_codec::udp::encode_unmerged_udp(pkt_no, pkt_no, &second_block(second, channels))
 }
 
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-}
-
 /// Run the wincrust binary directly against a temporary root, without the Supervisor.
 struct Direct {
     dir: tempfile::TempDir,
@@ -64,14 +57,27 @@ struct Direct {
 }
 
 impl Direct {
-    /// Prepare the root with `setup` (writing config and maps) and then run wincrust in it.
-    fn with(setup: impl FnOnce(&Path)) -> Self {
+    /// Run wincrust with one Receiver 'a' on `port`; `top` holds extra top-level settings.
+    fn start(port: u16, fifo: &Path, top: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         std::fs::create_dir_all(root.join("etc/plugins")).unwrap();
         std::fs::create_dir_all(root.join("var/run")).unwrap();
         std::fs::create_dir_all(root.join("var/log")).unwrap();
-        setup(&root);
+        std::fs::create_dir_all(root.join("etc/wincrust")).unwrap();
+        std::fs::write(
+            root.join("etc/wincrust/a.map"),
+            format!("{MAPPED:04X} IA.AAA.00 BHZ\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("etc/plugins/wincrust.toml"),
+            format!(
+                "fifo_path = '{}'\n{top}\n[[receivers]]\nname = 'a'\nport = {port}\nmaps = ['etc/wincrust/a.map']\n",
+                fifo.display()
+            ),
+        )
+        .unwrap();
         // Like the Supervisor, keep stdout and stderr in the Plugin's log file.
         let log = std::fs::OpenOptions::new()
             .create(true)
@@ -136,14 +142,6 @@ impl Drop for Direct {
     }
 }
 
-fn free_udp_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn mkfifo(path: &Path) {
     assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
 }
@@ -170,23 +168,8 @@ fn no_reader_of_the_ingest_fifo_is_warned_with_path_and_hint() {
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("wincrust.fifo");
     mkfifo(&fifo);
-    let port = free_udp_port();
-    let direct = Direct::with(|root| {
-        std::fs::create_dir_all(root.join("etc/wincrust")).unwrap();
-        std::fs::write(
-            root.join("etc/wincrust/a.map"),
-            format!("{MAPPED:04X} IA.AAA.00 BHZ\n"),
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("etc/plugins/wincrust.toml"),
-            format!(
-                "fifo_path = '{}'\n[[receivers]]\nname = 'a'\nport = {port}\nmaps = ['etc/wincrust/a.map']\n",
-                fifo.display()
-            ),
-        )
-        .unwrap();
-    });
+    let port = free_udp();
+    let direct = Direct::start(port, &fifo, "");
     direct.wait_log(&format!("{} has no reader", fifo.display()));
     let log = direct.stop();
     let warn = log
@@ -228,23 +211,8 @@ fn summary_counts_a_known_mix_exactly_and_is_logged_at_shutdown() {
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("wincrust.fifo");
     mkfifo(&fifo);
-    let port = free_udp_port();
-    let direct = Direct::with(|root| {
-        std::fs::create_dir_all(root.join("etc/wincrust")).unwrap();
-        std::fs::write(
-            root.join("etc/wincrust/a.map"),
-            format!("{MAPPED:04X} IA.AAA.00 BHZ\n"),
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("etc/plugins/wincrust.toml"),
-            format!(
-                "fifo_path = '{}'\n[[receivers]]\nname = 'a'\nport = {port}\nmaps = ['etc/wincrust/a.map']\n",
-                fifo.display()
-            ),
-        )
-        .unwrap();
-    });
+    let port = free_udp();
+    let direct = Direct::start(port, &fifo, "");
 
     // A reader so records are delivered, sent, and not buffered or dropped.
     let reader = std::thread::spawn({
@@ -282,7 +250,7 @@ fn summary_counts_a_known_mix_exactly_and_is_logged_at_shutdown() {
 
     let totals = totals(&log, "a");
     assert_field(&totals, "packets", "8");
-    // Two records: 200 samples from the MAPPED seconds, packed 100 per 512-byte record.
+    // Three contiguous seconds share one record; the gap before the fourth starts another.
     assert_field(&totals, "records_sent", "2");
     assert_eq!(delivered.len(), 2 * 512);
     assert_field(&totals, "buffered", "0");
@@ -299,24 +267,8 @@ fn small_buffer_without_reader_still_reads_udp_drops_and_later_delivers() {
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("wincrust.fifo");
     mkfifo(&fifo);
-    let port = free_udp_port();
-    let direct = Direct::with(|root| {
-        std::fs::create_dir_all(root.join("etc/wincrust")).unwrap();
-        std::fs::write(
-            root.join("etc/wincrust/a.map"),
-            format!("{MAPPED:04X} IA.AAA.00 BHZ\n"),
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("etc/plugins/wincrust.toml"),
-            format!(
-                "fifo_path = '{}'\nbuffer_records = 2\n\
-                 [[receivers]]\nname = 'a'\nport = {port}\nmaps = ['etc/wincrust/a.map']\n",
-                fifo.display()
-            ),
-        )
-        .unwrap();
-    });
+    let port = free_udp();
+    let direct = Direct::start(port, &fifo, "buffer_records = 2");
     direct.wait_log(&format!("listening on udp://0.0.0.0:{port}"));
 
     // No reader yet, so the writer waits and the 2-record buffer fills.
@@ -363,53 +315,26 @@ fn small_buffer_without_reader_still_reads_udp_drops_and_later_delivers() {
     assert_field(&totals, "buffered", "0");
 }
 
-/// The complete system, as an operator installs it: real `crustcomp` Supervisor and `seedcrust`.
-fn supervised(name: &str) -> Crust {
-    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let seedcrust_bin = sibling_bin("SEEDCRUST_BIN", "../seedcrust/target/debug/seedcrust");
-    let crust = Crust {
-        bin: sibling_bin("CRUSTCOMP_BIN", "../crustcomp/target/debug/crustcomp"),
-        dir: tempfile::tempdir().unwrap(),
-        supervisor: None,
-    };
-    crust.run(&["init"]);
-    let wincrust = crust.pack(here, Path::new(env!("CARGO_BIN_EXE_wincrust")), name);
-    let seedcrust = crust.pack(
-        &here.join("../seedcrust/plugins/seedcrust"),
-        &seedcrust_bin,
-        "seedcrust",
-    );
-    crust.run(&["plugin", "install", &seedcrust]);
-    crust.run(&["plugin", "install", &wincrust]);
-    crust
-}
-
 /// Write a seedcrust.toml whose FIFO driver reads `fifo`, with SeedLink on a free port.
-fn write_seedcrust(crust: &Crust, fifo: &Path) -> u16 {
-    let sl_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+fn write_seedcrust(crust: &Crust, fifo: &Path) {
     crust.write(
         "etc/plugins/seedcrust.toml",
         &format!(
-            "[server]\nbind_addr = '127.0.0.1'\nport = {sl_port}\n\
+            "[server]\nbind_addr = '127.0.0.1'\nport = {}\n\
              [[drivers.mseedfifo]]\nname = 'wincrust'\nfifo_path = '{}'\n",
+            free_tcp(),
             fifo.display()
         ),
     );
-    sl_port
 }
 
 #[test]
 fn stop_with_undeliverable_records_warns_with_the_loss_before_exit() {
-    // The stop grace is above the 10 s drain here, so the Supervisor cannot SIGKILL us mid-flush:
-    // the warning comes from wincrust, with its own numbers.
-    let mut crust = supervised("wincrust");
-    let port = free_udp_port();
+    // Uses the stop grace shipped in defaults.toml: it must outlast the 10 s drain.
+    let mut crust = installed();
+    let port = free_udp();
     let fifo = crust.root().join("var/run/wincrust.fifo");
-    let _sl_port = write_seedcrust(&crust, &fifo);
+    write_seedcrust(&crust, &fifo);
     crust.write(
         "etc/wincrust/a.map",
         &format!("{MAPPED:04X} IA.AAA.00 BHZ\n"),
@@ -418,8 +343,7 @@ fn stop_with_undeliverable_records_warns_with_the_loss_before_exit() {
         "etc/plugins/wincrust.toml",
         &format!(
             "buffer_records = 100000\n\
-             [[receivers]]\nname = 'a'\nport = {port}\nmaps = ['etc/wincrust/a.map']\n\
-             [supervisor]\nstop_grace_timeout_secs = 30\n"
+             [[receivers]]\nname = 'a'\nport = {port}\nmaps = ['etc/wincrust/a.map']\n"
         ),
     );
     crust.run(&["enable", "seedcrust", "wincrust"]);
@@ -467,8 +391,8 @@ fn stop_with_undeliverable_records_warns_with_the_loss_before_exit() {
 
 #[test]
 fn supervisor_restarts_wincrust_after_it_crashes() {
-    let mut crust = supervised("wincrust");
-    let port = free_udp_port();
+    let mut crust = installed();
+    let port = free_udp();
     let fifo = crust.root().join("var/run/wincrust.fifo");
     write_seedcrust(&crust, &fifo);
     crust.write(

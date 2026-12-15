@@ -28,9 +28,12 @@ struct FullWarning {
 }
 
 impl FullWarning {
-    /// A record went through: the buffer has room, so the next outage is a new one.
-    fn sent(&mut self) {
-        self.warned = false;
+    /// A record was accepted, leaving `queued` in the buffer. Only a buffer that was empty before
+    /// ends the episode: a slow reader frees one slot at a time and would otherwise warn per record.
+    fn accepted(&mut self, queued: usize) {
+        if queued <= 1 {
+            self.warned = false;
+        }
     }
 
     /// Whether this drop is the first of the current full-buffer episode.
@@ -55,7 +58,7 @@ pub async fn pump(
     let mut warning = FullWarning::default();
     while let Some(frame) = engine_rx.recv().await {
         match tx.try_send(frame) {
-            Ok(()) => warning.sent(),
+            Ok(()) => warning.accepted(tx.max_capacity() - tx.capacity()),
             Err(mpsc::error::TrySendError::Full(_)) => {
                 delivery.dropped.fetch_add(1, Ordering::Relaxed);
                 if warning.full() {
@@ -286,9 +289,11 @@ mod tests {
         assert!(warning.full());
         assert!(!warning.full());
         assert!(!warning.full());
-        // The buffer drained (a record went through)...
-        warning.sent();
-        // ...so the next outage is warned about again.
+        // A slow reader freed one slot of a buffer that is still full: same episode.
+        warning.accepted(8);
+        assert!(!warning.full());
+        // The buffer drained, so the next outage is warned about again.
+        warning.accepted(1);
         assert!(warning.full());
         assert!(!warning.full());
     }

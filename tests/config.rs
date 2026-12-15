@@ -2,47 +2,12 @@
 
 mod common;
 
-use std::net::{SocketAddr, TcpListener, UdpSocket};
-use std::path::Path;
+use std::net::{SocketAddr, UdpSocket};
 use std::thread::sleep;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use common::*;
 use win2sl_codec::TzOffset;
-
-fn installed(here: &Path) -> Crust {
-    let crust = Crust {
-        bin: sibling_bin("CRUSTCOMP_BIN", "../crustcomp/target/debug/crustcomp"),
-        dir: tempfile::tempdir().unwrap(),
-        supervisor: None,
-    };
-    crust.run(&["init"]);
-    let seedcrust = crust.pack(
-        &here.join("../seedcrust/plugins/seedcrust"),
-        &sibling_bin("SEEDCRUST_BIN", "../seedcrust/target/debug/seedcrust"),
-        "seedcrust",
-    );
-    let wincrust = crust.pack(here, Path::new(env!("CARGO_BIN_EXE_wincrust")), "wincrust");
-    crust.run(&["plugin", "install", &seedcrust]);
-    crust.run(&["plugin", "install", &wincrust]);
-    crust
-}
-
-fn free_udp() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-fn free_tcp() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// The `crustcomp status` line of one Plugin.
 fn status_of(crust: &Crust, plugin: &str) -> String {
@@ -59,13 +24,6 @@ fn field(line: &str, key: &str) -> String {
         .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
         .unwrap_or_default()
         .to_string()
-}
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
 }
 
 /// Like `wait_stream`, for a stream whose location is not `00`.
@@ -93,8 +51,7 @@ fn wait_stream_at(
 
 #[test]
 fn idle_without_receivers_and_a_port_held_by_another_process() {
-    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut crust = installed(here);
+    let mut crust = installed();
     crust.write(
         "etc/plugins/seedcrust.toml",
         &format!("[server]\nbind_addr = '127.0.0.1'\nport = {}\n", free_tcp()),
@@ -145,8 +102,7 @@ fn idle_without_receivers_and_a_port_held_by_another_process() {
 
 #[test]
 fn configuration_reaches_seedlink_and_reload_applies_nothing() {
-    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut crust = installed(here);
+    let mut crust = installed();
     let sl = free_tcp();
     let fifo = crust.root().join("var/run/wincrust.fifo");
     crust.write(

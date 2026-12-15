@@ -80,12 +80,28 @@ Perubahan `wincrust.toml` atau map berlaku setelah `crustcomp stop wincrust` lal
 
 ## Operasi
 
-- Log memuat ringkasan tiap Receiver setiap 60 detik dan sekali lagi saat berhenti: `packets`, `records_sent` (record yang sudah ditulis ke FIFO), `buffered` (record yang masih menunggu), `dropped` (record baru yang dibuang karena buffer penuh), `unmapped`, `late` (detik yang terlalu tua atau terlalu jauh di masa depan), `duplicate`, `errors` (datagram atau blok yang tidak bisa diurai), dan `seedcrust=connected|waiting`.
-- `... has no reader ... Check that seedcrust is running ... [[drivers.mseedfifo]]`: tidak ada yang membaca FIFO. Jalankan `seedcrust` dan pastikan `fifo_path` di `etc/plugins/seedcrust.toml` sama dengan `fifo_path` di sini.
-- `seedcrust stopped reading (...); buffering`: pembaca FIFO menutup koneksi. Record ditahan di memori sampai `buffer_records` per Receiver. Setelah pembaca kembali, record yang tertahan dikirim lagi.
-- `buffer_records full; dropping new records`: buffer penuh, jadi data baru terbuang, tetapi wincrust tetap membaca UDP. Naikkan `buffer_records` bila ini sering terjadi; peringatan ini muncul lagi setelah buffer sempat kosong dan penuh lagi.
-- Saat berhenti, wincrust menghentikan Receiver, menguras buffer ke FIFO, mencatat ringkasan terakhir, lalu memberi peringatan `... did not take all buffered records before shutdown; lost=N` bila buffer belum habis dalam 10 detik; jumlah `N` sama dengan `buffered` di ringkasan. `stop_grace_timeout_secs` di `[supervisor]` harus lebih besar dari 10 detik agar Supervisor tidak mematikan wincrust paksa di tengah pengurasan.
-- Jika wincrust berhenti sendiri (Receiver gagal atau panic), Supervisor menyalakannya lagi; log mencatat `exited with status ...; restarting in ...ms`. Isi buffer yang belum terkirim hilang bersama proses lama.
+Log memuat ringkasan tiap Receiver setiap 60 detik dan sekali lagi saat berhenti. Semua angka dihitung sejak wincrust start:
+
+| Kolom | Arti |
+|---|---|
+| `packets` | Paket UDP yang diterima |
+| `records_sent` | Record yang sudah ditulis ke FIFO |
+| `buffered` | Record yang masih menunggu `seedcrust` |
+| `dropped` | Record baru yang terbuang karena buffer penuh |
+| `unmapped` | Blok data dari Channel ID yang tidak ada di map |
+| `late` | Data yang datang terlalu terlambat untuk dipakai |
+| `duplicate` | Data yang diterima lebih dari sekali |
+| `errors` | Paket yang tidak bisa dibaca sebagai WIN |
+| `seedcrust` | `connected`, atau `waiting` jika FIFO belum ada pembacanya |
+
+Peringatan yang perlu ditindaklanjuti:
+
+- **`has no reader`**: jalankan `seedcrust`, lalu pastikan `fifo_path` di `seedcrust.toml` menunjuk ke file yang sama dengan `fifo_path` wincrust.
+- **`seedcrust stopped reading`**: `seedcrust` berhenti. Record ditahan di memori dan dikirim setelah `seedcrust` kembali. Isi buffer hilang jika wincrust ikut mati.
+- **`buffer_records full`**: data baru sedang terbuang. Hidupkan kembali `seedcrust`, atau naikkan `buffer_records` jika gangguan seperti ini sering lama.
+- **`lost=N`**: saat wincrust berhenti, `N` record belum terkirim dalam 10 detik dan hilang. Agar tidak terulang, pastikan `seedcrust` berjalan sebelum menghentikan wincrust.
+
+Jika sebuah Receiver gagal, wincrust berhenti dengan error dan Supervisor menyalakannya lagi.
 
 ## Pengembangan
 

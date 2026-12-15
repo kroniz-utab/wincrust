@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crust_mseed::{DecodedSamples, parse_record};
 use win2sl_codec::udp::encode_unmerged_udp;
@@ -252,4 +252,47 @@ pub fn wait_stream(port: u16, net: &str, sta: &str, want: &BTreeMap<i64, i32>) {
         );
         sleep(Duration::from_millis(500));
     }
+}
+
+/// A fresh root with `seedcrust` and this wincrust installed, not yet configured.
+pub fn installed() -> Crust {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crust = Crust {
+        bin: sibling_bin("CRUSTCOMP_BIN", "../crustcomp/target/debug/crustcomp"),
+        dir: tempfile::tempdir().unwrap(),
+        supervisor: None,
+    };
+    crust.run(&["init"]);
+    let seedcrust = crust.pack(
+        &here.join("../seedcrust/plugins/seedcrust"),
+        &sibling_bin("SEEDCRUST_BIN", "../seedcrust/target/debug/seedcrust"),
+        "seedcrust",
+    );
+    let wincrust = crust.pack(here, Path::new(env!("CARGO_BIN_EXE_wincrust")), "wincrust");
+    crust.run(&["plugin", "install", &seedcrust]);
+    crust.run(&["plugin", "install", &wincrust]);
+    crust
+}
+
+pub fn free_udp() -> u16 {
+    UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+pub fn free_tcp() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+pub fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
 }
