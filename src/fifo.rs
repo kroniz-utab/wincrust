@@ -3,8 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use tokio::io::AsyncWriteExt;
-use tokio::io::Interest;
+use tokio::io::{AsyncWriteExt, Interest};
 use tokio::net::unix::pipe::{OpenOptions, Sender};
 use tokio::sync::mpsc;
 use win2sl_ingest::IngestFrame;
@@ -62,8 +61,7 @@ pub async fn forward(
     mut rx: mpsc::Receiver<IngestFrame>,
     delivery: Arc<Delivery>,
 ) {
-    let mut fifo = connect(&receiver, &path, || rx.is_closed() && rx.is_empty()).await;
-    delivery.connected.store(fifo.is_some(), Ordering::Relaxed);
+    let mut fifo = None;
     loop {
         if fifo.is_none() {
             fifo = connect(&receiver, &path, || rx.is_closed() && rx.is_empty()).await;
