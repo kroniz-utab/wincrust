@@ -123,17 +123,20 @@ fn idle_without_receivers_and_a_port_held_by_another_process() {
     let held = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = held.local_addr().unwrap().port();
     crust.write("etc/wincrust/a.map", "0A01 IA.AAA.00 BHZ\n");
+    crust.write("etc/wincrust/b.map", "0A01 IA.BBB.00 BHZ\n");
     crust.write(
         "etc/plugins/wincrust.toml",
         &format!(
-            "[[receivers]]\nname = 'a'\nport = {port}\nbind = '127.0.0.1'\nmaps = ['etc/wincrust/a.map']\n"
+            "[[receivers]]\nname = 'b'\nport = {}\nmaps = ['etc/wincrust/b.map']\n\
+             [[receivers]]\nname = 'a'\nport = {port}\nbind = '127.0.0.1'\nmaps = ['etc/wincrust/a.map']\n",
+            free_udp()
         ),
     );
     let _ = crust.try_run(&["start", "wincrust"]);
     crust.wait_log(&format!("receiver 'a': udp://127.0.0.1:{port}"));
     crust.wait_log("Address already in use");
     assert!(
-        !crust.log().contains("receiver 'a' listening"),
+        !crust.log().contains("listening on udp"),
         "a Receiver started on a port held by another process:\n{}",
         crust.log()
     );
@@ -221,16 +224,16 @@ fn configuration_reaches_seedlink_and_reload_applies_nothing() {
     );
 
     // Reload succeeds, says a restart is required, and applies nothing, map contents included.
+    crust.write("etc/wincrust/weak.map", "0A01 IA.NEW.00 BHZ\n");
     let out = crust.run(&["reload", "wincrust"]);
     assert!(out.contains("Reloaded plugin 'wincrust'"), "{out}");
     crust.wait_log("restart wincrust to apply them");
-    crust.write("etc/wincrust/weak.map", "0A01 IA.NEW BHZ\n");
     send_second(&sock, weak, 2, 6, start + 20);
     let mut want = expected(1, one(start));
     want.extend(expected(6, one(start + 20)));
     wait_stream_at(sl, "IA", "SMRI", "", &want);
     assert!(
-        fetch_at(sl, "IA", "NEW", "").is_empty(),
+        fetch(sl, "IA", "NEW").is_empty(),
         "a reload applied the changed map"
     );
 }

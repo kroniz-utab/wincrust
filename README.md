@@ -39,7 +39,7 @@ maps = ["etc/wincrust/a.map", "etc/wincrust/a-extra.map"]
 name = "network-b"
 port = 18002
 maps = ["etc/wincrust/b.map"]
-bind = "127.0.0.1"               # opsional, default semua interface
+# bind = "192.168.1.10"         # opsional, default semua interface
 tz_offset = "JST"               # opsional, default "UTC"
 ```
 
