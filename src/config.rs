@@ -1,0 +1,285 @@
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use win2sl_codec::{ChannelMappingOptions, ChannelTable, TzOffset};
+use win2sl_ingest::IngestConfig;
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct WincrustConfig {
+    pub default_network: String,
+    pub fifo_path: PathBuf,
+    pub buffer_records: u32,
+    pub receivers: Vec<ReceiverConfig>,
+}
+
+impl Default for WincrustConfig {
+    fn default() -> Self {
+        Self {
+            default_network: String::new(),
+            fifo_path: PathBuf::from("var/run/wincrust.fifo"),
+            buffer_records: 131_072,
+            receivers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiverConfig {
+    pub name: String,
+    pub port: u16,
+    pub maps: Vec<PathBuf>,
+    #[serde(default = "any_address")]
+    pub bind: IpAddr,
+    #[serde(default)]
+    pub tz_offset: Option<String>,
+}
+
+fn any_address() -> IpAddr {
+    Ipv4Addr::UNSPECIFIED.into()
+}
+
+/// A validated Receiver, ready to hand to the ingest engine.
+#[derive(Debug)]
+pub struct Receiver {
+    pub name: String,
+    pub ingest: IngestConfig,
+    pub table: ChannelTable,
+}
+
+impl WincrustConfig {
+    /// Validate every Receiver and load its Channel Maps. Any problem rejects the whole config.
+    pub fn load_receivers(&self, root: &Path) -> Result<Vec<Receiver>, String> {
+        let default_network = self.default_network.trim();
+        if !default_network.is_empty() && !is_code(default_network, 1, 2) {
+            return Err(format!(
+                "default_network '{default_network}' must be 1-2 characters A-Z or 0-9"
+            ));
+        }
+
+        let mut names = HashSet::new();
+        let mut ports: HashMap<u16, &str> = HashMap::new();
+        let mut streams: HashMap<String, String> = HashMap::new();
+        let mut out = Vec::with_capacity(self.receivers.len());
+        for rx in &self.receivers {
+            let name = rx.name.as_str();
+            if name.trim().is_empty() {
+                return Err(format!("receiver on port {} has an empty name", rx.port));
+            }
+            let fail = |msg: String| format!("receiver '{name}': {msg}");
+            if !names.insert(name) {
+                return Err(fail("name is used by more than one receiver".into()));
+            }
+            if rx.port == 0 {
+                return Err(fail("port must be 1-65535".into()));
+            }
+            if let Some(other) = ports.insert(rx.port, name) {
+                return Err(fail(format!(
+                    "port {} is already used by receiver '{other}'",
+                    rx.port
+                )));
+            }
+            if rx.maps.is_empty() {
+                return Err(fail("maps must list at least one file".into()));
+            }
+
+            let tz_offset = match &rx.tz_offset {
+                Some(raw) => raw
+                    .parse::<TzOffset>()
+                    .map_err(|e| fail(format!("tz_offset: {e}")))?,
+                None => TzOffset::UTC,
+            };
+            let ingest = IngestConfig {
+                bind_addr: SocketAddr::new(rx.bind, rx.port),
+                tz_offset,
+                channel_capacity: self.buffer_records as usize,
+                mapping_options: ChannelMappingOptions {
+                    default_network: default_network.to_string(),
+                    ..ChannelMappingOptions::default()
+                },
+                ..IngestConfig::default()
+            };
+            ingest.validate().map_err(|e| fail(e.to_string()))?;
+
+            let mut ids: HashMap<u16, PathBuf> = HashMap::new();
+            let mut tables = Vec::with_capacity(rx.maps.len());
+            for map in &rx.maps {
+                let path = root.join(map);
+                let table = load_map(&path).map_err(fail)?;
+                for entry in table.entries() {
+                    let id = entry.channel_id;
+                    let fail_id = |msg: String| {
+                        fail(format!("{}: Channel ID {id:04X}: {msg}", path.display()))
+                    };
+                    if let Some(first) = ids.insert(id, path.clone()) {
+                        return Err(fail_id(format!(
+                            "duplicate, first defined in {}",
+                            first.display()
+                        )));
+                    }
+                    if entry.explicit_network.is_none() && default_network.is_empty() {
+                        return Err(fail_id(
+                            "no network in the map and default_network is not set".into(),
+                        ));
+                    }
+                    let stream = stream_id(&table, id, &ingest.mapping_options).map_err(fail_id)?;
+                    let here = format!("receiver '{name}' Channel ID {id:04X}");
+                    if let Some(other) = streams.insert(stream.clone(), here) {
+                        return Err(fail_id(format!(
+                            "stream {stream} is already mapped by {other}"
+                        )));
+                    }
+                }
+                tables.push(table);
+            }
+
+            out.push(Receiver {
+                name: name.to_string(),
+                ingest,
+                table: ChannelTable::concat(tables),
+            });
+        }
+        Ok(out)
+    }
+}
+
+fn load_map(path: &Path) -> Result<ChannelTable, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let table = ChannelTable::parse_win2sl_map_bytes(&bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if table.entries().is_empty() {
+        return Err(format!("{}: map has no channels", path.display()));
+    }
+    Ok(table)
+}
+
+/// Resolve the `NET.STA.LOC.CHA` of a mapped channel and check it fits a miniSEED v2 header.
+fn stream_id(
+    table: &ChannelTable,
+    id: u16,
+    opts: &ChannelMappingOptions,
+) -> Result<String, String> {
+    // Maps state the channel code, so the sample rate does not influence the result.
+    let ch = table
+        .resolve(id, 100.0, None, opts)
+        .ok_or("cannot be resolved")?;
+    for (what, code, min, max) in [
+        ("network", &ch.network, 1, 2),
+        ("station", &ch.station, 1, 5),
+        ("location", &ch.location, 0, 2),
+        ("channel", &ch.channel, 3, 3),
+    ] {
+        if !is_code(code, min, max) {
+            return Err(format!(
+                "{what} '{code}' must be {min}-{max} characters A-Z or 0-9"
+            ));
+        }
+    }
+    Ok(ch.seed_string())
+}
+
+fn is_code(code: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Write `maps` as `0.map`, `1.map`, ... and load `config` against them.
+    fn load(config: &str, maps: &[&str]) -> Result<Vec<Receiver>, String> {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, body) in maps.iter().enumerate() {
+            std::fs::write(dir.path().join(format!("{i}.map")), body).unwrap();
+        }
+        toml::from_str::<WincrustConfig>(config)
+            .map_err(|e| e.to_string())?
+            .load_receivers(dir.path())
+    }
+
+    const A: &str = "[[receivers]]\nname = 'a'\nport = 1\nmaps = ['0.map']\n";
+    const B: &str = "[[receivers]]\nname = 'b'\nport = 2\nmaps = ['1.map']\n";
+
+    #[track_caller]
+    fn rejects(config: &str, maps: &[&str], needle: &str) {
+        let err = load(config, maps).unwrap_err();
+        assert!(err.contains(needle), "{err}");
+    }
+
+    #[test]
+    fn map_network_wins_over_default_network() {
+        let cfg = format!("default_network = 'IA'\n{A}");
+        let rx = load(&cfg, &["0A01 JAGI BHZ\n0A02 GE.BKB BHZ"]).unwrap();
+        let name = |id| stream_id(&rx[0].table, id, &rx[0].ingest.mapping_options).unwrap();
+        assert_eq!(name(0x0A01), "IA.JAGI..BHZ");
+        assert_eq!(name(0x0A02), "GE.BKB..BHZ");
+    }
+
+    #[test]
+    fn receivers_may_reuse_a_channel_id_and_combine_maps() {
+        let cfg = format!("{A}{}", B.replace("['1.map']", "['1.map', '2.map']"));
+        let maps = ["0A01 IA.AAA BHZ", "0A01 IA.BBB BHZ", "0A02 IA.BBB BHN"];
+        let rx = load(&cfg, &maps).unwrap();
+        assert_eq!(rx.len(), 2);
+        assert_eq!(rx[1].table.entries().len(), 2);
+    }
+
+    #[test]
+    fn no_receivers_is_valid() {
+        assert!(load("", &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn bad_configuration_is_rejected() {
+        let ok = "0A01 IA.AAA BHZ";
+        let both = format!("{A}{B}");
+        rejects(A, &[], "0.map");
+        rejects(A, &["# empty"], "no channels");
+        rejects(A, &["zz IA.AAA BHZ"], "0.map");
+        rejects(A, &["0A01 AAA BHZ"], "default_network is not set");
+        rejects(A, &["0A01 IA.TOOLONG BHZ"], "station 'TOOLONG'");
+        rejects(A, &["0A01 IA.AAA BHZ\n0A01 IA.AAA BHN"], "0A01: duplicate");
+        rejects(A, &["0A01 IA.AAA BHZ\n0A02 IA.AAA BHZ"], "already mapped");
+        rejects(&both, &[ok, ok], "already mapped by receiver 'a'");
+        let same_port = both.replace("port = 2", "port = 1");
+        rejects(
+            &same_port,
+            &[ok, "0A01 IA.BBB BHZ"],
+            "port 1 is already used",
+        );
+        let same_name = both.replace("'b'", "'a'");
+        rejects(
+            &same_name,
+            &[ok, "0A01 IA.BBB BHZ"],
+            "more than one receiver",
+        );
+        rejects(&A.replace("port = 1", "port = 0"), &[ok], "port must be");
+        rejects(&A.replace("['0.map']", "[]"), &[ok], "at least one file");
+        rejects(&format!("{A}prot = 3\n"), &[ok], "prot");
+        rejects(&format!("{A}tz_offset = 'WIB'\n"), &[ok], "tz_offset");
+        rejects(
+            &format!("buffer_records = 0\n{A}"),
+            &[ok],
+            "channel_capacity",
+        );
+        rejects(
+            &format!("default_network = 'ABC'\n{A}"),
+            &[ok],
+            "default_network",
+        );
+    }
+
+    #[test]
+    fn shipped_files_are_valid() {
+        let cfg: WincrustConfig = toml::from_str(include_str!("../defaults.toml")).unwrap();
+        assert!(cfg.receivers.is_empty());
+        let cfg = format!("default_network = 'IA'\n{A}");
+        load(&cfg, &[include_str!("../examples/wincrust.map")]).unwrap();
+    }
+}

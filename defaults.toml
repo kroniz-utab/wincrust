@@ -1,0 +1,23 @@
+# Default configuration for the wincrust CrustComP Plugin.
+# Override in etc/plugins/wincrust.toml. Changes apply after restarting wincrust.
+
+# Network code for Channel Map entries that do not state one. A network in the map wins.
+default_network = ""
+
+# FIFO read by seedcrust's `[[drivers.mseedfifo]]`. Relative paths resolve under $CRUSTCOMP_ROOT.
+fifo_path = "var/run/wincrust.fifo"
+
+# Records each Receiver holds in memory while seedcrust is down (512 bytes of data each).
+buffer_records = 131072
+
+# One entry per UDP port:
+# [[receivers]]
+# name = "network-a"
+# port = 18001
+# maps = ["etc/wincrust/a.map"]
+# bind = "0.0.0.0"       # optional
+# tz_offset = "UTC"      # optional time zone of the WIN timestamps: "UTC", "JST", "+07:00"
+receivers = []
+
+[logging]
+level = "info"

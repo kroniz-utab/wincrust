@@ -1,0 +1,10 @@
+# <Channel ID, hex>  <[NET.]STA[.LOC]>  <channel>
+0A01  IA.JAGI.00  BHZ
+0A02  IA.JAGI.00  BHN
+0A03  IA.JAGI.00  BHE
+
+# No network: uses default_network from wincrust.toml
+0B01  SMRI  SHZ
+
+# Single-column form: NET.STA.LOC.CHA (the location may be empty)
+0C01  GE.BKB..BHZ

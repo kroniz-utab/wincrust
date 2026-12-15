@@ -1,0 +1,29 @@
+[package]
+name = "wincrust"
+description = "CrustComP Plugin receiving live WIN telemetry over UDP and feeding it to seedcrust"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+crust-config = { path = "../crustcomp/crates/crust-config" }
+crust-plugin-sdk = { path = "../crustcomp/crates/crust-plugin-sdk" }
+crust-logging = { path = "../seedcrust/crates/crust-logging" }
+win2sl-codec = { path = "../win2sc/crates/win2sl-codec" }
+win2sl-ingest = { path = "../win2sc/crates/win2sl-ingest" }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
+
+[dev-dependencies]
+crust-mseed = { path = "../seedcrust/crates/crust-mseed" }
+tempfile = "3"
+toml = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
