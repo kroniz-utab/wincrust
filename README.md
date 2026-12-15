@@ -74,8 +74,12 @@ Perubahan `wincrust.toml` atau map berlaku setelah `crustcomp stop wincrust` lal
 
 ## Operasi
 
-- Log memuat ringkasan tiap Receiver setiap 60 detik. `unmapped` adalah jumlah blok data dari Channel ID yang tidak ada di map.
-- Selama `seedcrust` mati, record ditahan di memori sampai `buffer_records` per Receiver. Jika penuh, data baru terbuang. Isi buffer hilang jika wincrust ikut mati.
+- Log memuat ringkasan tiap Receiver setiap 60 detik dan sekali lagi saat berhenti: `packets`, `records_sent` (record yang sudah ditulis ke FIFO), `buffered` (record yang masih menunggu), `dropped` (record baru yang dibuang karena buffer penuh), `unmapped`, `late` (detik yang terlalu tua atau terlalu jauh di masa depan), `duplicate`, `errors` (datagram atau blok yang tidak bisa diurai), dan `seedcrust=connected|waiting`.
+- `... has no reader ... Check that seedcrust is running ... [[drivers.mseedfifo]]`: tidak ada yang membaca FIFO. Jalankan `seedcrust` dan pastikan `fifo_path` di `etc/plugins/seedcrust.toml` sama dengan `fifo_path` di sini.
+- `seedcrust stopped reading (...); buffering`: pembaca FIFO menutup koneksi. Record ditahan di memori sampai `buffer_records` per Receiver. Setelah pembaca kembali, record yang tertahan dikirim lagi.
+- `buffer_records full; dropping new records`: buffer penuh, jadi data baru terbuang, tetapi wincrust tetap membaca UDP. Naikkan `buffer_records` bila ini sering terjadi; peringatan ini muncul lagi setelah buffer sempat kosong dan penuh lagi.
+- Saat berhenti, wincrust menghentikan Receiver, menguras buffer ke FIFO, mencatat ringkasan terakhir, lalu memberi peringatan `... did not take all buffered records before shutdown; lost=N` bila buffer belum habis dalam 10 detik; jumlah `N` sama dengan `buffered` di ringkasan. `stop_grace_timeout_secs` di `[supervisor]` harus lebih besar dari 10 detik agar Supervisor tidak mematikan wincrust paksa di tengah pengurasan.
+- Jika wincrust berhenti sendiri (Receiver gagal atau panic), Supervisor menyalakannya lagi; log mencatat `exited with status ...; restarting in ...ms`. Isi buffer yang belum terkirim hilang bersama proses lama.
 
 ## Pengembangan
 

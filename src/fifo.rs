@@ -21,6 +21,28 @@ pub struct Delivery {
     pub dropped: AtomicU64,
 }
 
+/// Warns once when the writer buffer fills, and again after it drains and refills.
+#[derive(Default)]
+struct FullWarning {
+    warned: bool,
+}
+
+impl FullWarning {
+    /// A record went through: the buffer has room, so the next outage is a new one.
+    fn sent(&mut self) {
+        self.warned = false;
+    }
+
+    /// Whether this drop is the first of the current full-buffer episode.
+    fn full(&mut self) -> bool {
+        if self.warned {
+            return false;
+        }
+        self.warned = true;
+        true
+    }
+}
+
 /// Drain a Receiver's engine channel into the bounded writer channel.
 ///
 /// Never blocks on the writer channel, so the engine keeps reading UDP while `seedcrust` is away.
@@ -30,14 +52,13 @@ pub async fn pump(
     tx: mpsc::Sender<IngestFrame>,
     delivery: Arc<Delivery>,
 ) {
-    let mut warned = false;
+    let mut warning = FullWarning::default();
     while let Some(frame) = engine_rx.recv().await {
         match tx.try_send(frame) {
-            Ok(()) => {}
+            Ok(()) => warning.sent(),
             Err(mpsc::error::TrySendError::Full(_)) => {
                 delivery.dropped.fetch_add(1, Ordering::Relaxed);
-                if !warned {
-                    warned = true;
+                if warning.full() {
                     log(
                         "WARN",
                         &format!(
@@ -256,6 +277,20 @@ mod tests {
         .await
         .expect("pipeline did not finish after the channel closed");
         drop(reader);
+    }
+
+    #[test]
+    fn full_buffer_warns_once_per_outage_not_once_per_process() {
+        let mut warning = FullWarning::default();
+        // One outage: many drops, one warning.
+        assert!(warning.full());
+        assert!(!warning.full());
+        assert!(!warning.full());
+        // The buffer drained (a record went through)...
+        warning.sent();
+        // ...so the next outage is warned about again.
+        assert!(warning.full());
+        assert!(!warning.full());
     }
 
     #[tokio::test]
