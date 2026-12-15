@@ -4,21 +4,25 @@ CrustComP Plugin yang menerima telemetri WIN real-time lewat UDP dan meneruskann
 
 ## Pemasangan
 
-`seedcrust` harus sudah terpasang. Tanpa itu, install ditolak.
+`seedcrust` harus sudah terpasang. Tanpa itu, install ditolak dengan pesan `missing required dependency 'seedcrust'`.
 
 ```bash
-scripts/package.sh                      # membuat dist/ dan marketplace.toml
-crustcomp marketplace add wincrust "$PWD"
+scripts/package.sh                      # membuat dist/wincrust-<versi>.tar.zst dan dist/marketplace.toml
+crustcomp marketplace add wincrust "$PWD/dist"
 crustcomp plugin install wincrust@wincrust
 ```
 
-Binary hasil build lokal membutuhkan glibc yang setara atau lebih baru dari mesin build. Untuk server lama, buat binary statis lewat Docker, lalu kemas:
+Binary hasil build lokal membutuhkan glibc yang setara atau lebih baru dari mesin build. Untuk server lama, buat binary statis (musl) lewat Docker, lalu kemas:
 
 ```bash
-docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo -v "$PWD/..":/src -w /src/wincrust \
+docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo \
+  -v "$PWD/..":/src -w /src/wincrust \
   rust:1-alpine cargo build --release --locked --target x86_64-unknown-linux-musl
 scripts/package.sh target/x86_64-unknown-linux-musl/release/wincrust
 ```
+
+`dist/` diabaikan git, jadi `marketplace.toml` hasil skrip tidak pernah di-commit: katalog dan arsip yang dirujuknya (beserta sha256-nya) harus selalu satu paket. Buat ulang keduanya dengan `scripts/package.sh` di mesin tujuan, lalu daftarkan `dist/` seperti di atas.
+
 
 ## Konfigurasi
 
