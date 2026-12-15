@@ -21,8 +21,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo \
 scripts/package.sh target/x86_64-unknown-linux-musl/release/wincrust
 ```
 
-`dist/` diabaikan git, jadi `marketplace.toml` hasil skrip tidak pernah di-commit: katalog dan arsip yang dirujuknya (beserta sha256-nya) harus selalu satu paket. Buat ulang keduanya dengan `scripts/package.sh` di mesin tujuan, lalu daftarkan `dist/` seperti di atas.
-
+`dist/` berisi arsip dan katalog yang memuat sha256-nya, jadi keduanya selalu satu paket dan tidak di-commit. Untuk server lain, salin seluruh `dist/` ke sana, lalu jalankan `marketplace add` dan `plugin install` dengan path folder itu.
 
 ## Konfigurasi
 
