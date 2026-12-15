@@ -53,10 +53,20 @@ fifo_path = "/home/USER/.crustcomp/var/run/wincrust.fifo"
 
 **4. Jalankan**
 
+Jika `seedcrust` sudah berjalan, muat ulang agar Driver `mseedfifo` terbaca, lalu aktifkan dan jalankan wincrust:
+
 ```bash
 crustcomp reload seedcrust      # me-restart semua Driver seedcrust
 crustcomp enable wincrust
 crustcomp start wincrust
+crustcomp logs wincrust
+```
+
+Untuk cold start (belum ada Plugin yang berjalan), `reload seedcrust` dan `start wincrust` saja akan gagal karena `seedcrust` belum berjalan. Aktifkan dan jalankan keduanya sekaligus:
+
+```bash
+crustcomp enable seedcrust wincrust
+crustcomp start seedcrust wincrust
 crustcomp logs wincrust
 ```
 
