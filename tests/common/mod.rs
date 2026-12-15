@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -140,10 +140,30 @@ pub fn samples(network: i32, second: i64) -> Vec<i32> {
 }
 
 pub fn send_second(sock: &UdpSocket, port: u16, pkt_no: u8, network: i32, second: i64) {
+    send_second_at(
+        sock,
+        SocketAddr::from(([127, 0, 0, 1], port)),
+        pkt_no,
+        network,
+        second,
+        TzOffset::UTC,
+    );
+}
+
+/// Send one WIN second to an explicit address, stamped in `tz` like a sender in that zone.
+/// The samples still come from the UTC `second`, so `expected` stays the UTC truth.
+pub fn send_second_at(
+    sock: &UdpSocket,
+    addr: SocketAddr,
+    pkt_no: u8,
+    network: i32,
+    second: i64,
+    tz: TzOffset,
+) {
     let samples = samples(network, second);
     let block = SecondBlock {
         format: WinFormat::Win1,
-        time: WinCalendarTime::from_unix_nanos(second * 1_000_000_000, TzOffset::UTC).unwrap(),
+        time: WinCalendarTime::from_unix_nanos(second * 1_000_000_000, tz).unwrap(),
         raw_byte7: 0,
         raw_bytes8_11: [0; 4],
         channels: vec![ChannelBlock {
@@ -157,11 +177,16 @@ pub fn send_second(sock: &UdpSocket, port: u16, pkt_no: u8, network: i32, second
         }],
     };
     let packet = encode_unmerged_udp(pkt_no, pkt_no, &encode_win1_second_block(&block).unwrap());
-    sock.send_to(&packet, ("127.0.0.1", port)).unwrap();
+    sock.send_to(&packet, addr).unwrap();
 }
 
 /// Fetch everything buffered for one stream over SeedLink v3 as sample time (ns) -> value.
 pub fn fetch(port: u16, net: &str, sta: &str) -> BTreeMap<i64, i32> {
+    fetch_at(port, net, sta, "00")
+}
+
+/// Like `fetch`, for a stream whose location is not `00` (a map entry without a network has none).
+pub fn fetch_at(port: u16, net: &str, sta: &str, loc: &str) -> BTreeMap<i64, i32> {
     let Ok(mut tcp) = TcpStream::connect(("127.0.0.1", port)) else {
         return BTreeMap::new();
     };
@@ -181,7 +206,7 @@ pub fn fetch(port: u16, net: &str, sta: &str) -> BTreeMap<i64, i32> {
         let rec = parse_record(&rest[8..520]).unwrap();
         assert_eq!(
             rec.header.source_id.to_seed_string(),
-            format!("{net}.{sta}.00.BHZ")
+            format!("{net}.{sta}.{loc}.BHZ")
         );
         let DecodedSamples::I32(values) = rec.decode_samples().unwrap() else {
             panic!("unexpected sample type");
