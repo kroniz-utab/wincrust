@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,6 +28,7 @@ fn sibling_bin(env: &str, default: &str) -> PathBuf {
 struct Crust {
     bin: PathBuf,
     dir: tempfile::TempDir,
+    supervisor: Option<Child>,
 }
 
 impl Crust {
@@ -54,6 +55,30 @@ impl Crust {
     fn run(&self, args: &[&str]) -> String {
         self.try_run(args)
             .unwrap_or_else(|e| panic!("crustcomp {args:?}: {e}"))
+    }
+
+    fn start(&mut self) {
+        let child = Command::new(&self.bin)
+            .args(["start", "--foreground"])
+            .env("CRUSTCOMP_ROOT", self.root())
+            .env("CRUSTCOMP_SHM_DIR", self.dir.path().join("shm"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        self.supervisor = Some(child);
+        // `stop` in Drop only reaches a daemon whose socket exists, so wait for startup.
+        let sock = self.root().join("var/run/crustcompd.sock");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !sock.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "crustcompd did not bind {}",
+                sock.display()
+            );
+            sleep(Duration::from_millis(50));
+        }
     }
 
     fn pack(&self, plugin_dir: &Path, bin: &Path, name: &str) -> String {
@@ -90,7 +115,19 @@ impl Crust {
 
 impl Drop for Crust {
     fn drop(&mut self) {
+        let Some(mut child) = self.supervisor.take() else {
+            return;
+        };
         let _ = self.try_run(&["stop"]);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                return;
+            }
+            sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -191,18 +228,14 @@ fn wait_stream(port: u16, net: &str, sta: &str, want: &BTreeMap<i64, i32>) {
     }
 }
 
-fn free_udp_port() -> u16 {
-    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-    sock.local_addr().unwrap().port()
-}
-
 #[test]
 fn install_gate_two_receivers_and_seedcrust_outage() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let seedcrust_bin = sibling_bin("SEEDCRUST_BIN", "../seedcrust/target/debug/seedcrust");
-    let crust = Crust {
+    let mut crust = Crust {
         bin: sibling_bin("CRUSTCOMP_BIN", "../crustcomp/target/debug/crustcomp"),
         dir: tempfile::tempdir().unwrap(),
+        supervisor: None,
     };
     crust.run(&["init"]);
     let wincrust = crust.pack(here, Path::new(env!("CARGO_BIN_EXE_wincrust")), "wincrust");
@@ -229,7 +262,14 @@ fn install_gate_two_receivers_and_seedcrust_outage() {
         .local_addr()
         .unwrap()
         .port();
-    let (port_a, port_b) = (free_udp_port(), free_udp_port());
+    let (port_a, port_b) = {
+        let a = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let b = UdpSocket::bind("127.0.0.1:0").unwrap();
+        (
+            a.local_addr().unwrap().port(),
+            b.local_addr().unwrap().port(),
+        )
+    };
     let fifo = crust.root().join("var/run/wincrust.fifo");
     crust.write(
         "etc/plugins/seedcrust.toml",
@@ -249,7 +289,7 @@ fn install_gate_two_receivers_and_seedcrust_outage() {
         ),
     );
     crust.run(&["enable", "seedcrust", "wincrust"]);
-    crust.run(&["start"]);
+    crust.start();
     crust.wait_log("receiver 'a': feeding seedcrust");
     crust.wait_log("receiver 'b': feeding seedcrust");
 
@@ -282,8 +322,23 @@ fn install_gate_two_receivers_and_seedcrust_outage() {
     // Stopping flushes the records still being assembled.
     send(start + 40..start + 42);
     sleep(Duration::from_millis(200));
+    let full_a = expected(1, start..start + 42);
+    let full_b = expected(2, start..start + 42);
+    let tail_a = expected(1, start + 40..start + 42);
+    let tail_b = expected(2, start + 40..start + 42);
+    let got_a = fetch(sl_port, "IA", "AAA");
+    let got_b = fetch(sl_port, "GE", "BBB");
+    assert!(
+        tail_a.iter().any(|(t, v)| got_a.get(t) != Some(v)),
+        "IA.AAA tail already delivered before stop; cannot prove shutdown flush (machine too slow?)"
+    );
+    assert!(
+        tail_b.iter().any(|(t, v)| got_b.get(t) != Some(v)),
+        "GE.BBB tail already delivered before stop; cannot prove shutdown flush (machine too slow?)"
+    );
     crust.run(&["stop", "wincrust"]);
-    wait_stream(sl_port, "IA", "AAA", &expected(1, start..start + 42));
+    wait_stream(sl_port, "IA", "AAA", &full_a);
+    wait_stream(sl_port, "GE", "BBB", &full_b);
 
     // A broken map keeps wincrust from starting and names the problem.
     crust.write("etc/wincrust/b.map", "0A01 IA.AAA.00 BHZ\n");
