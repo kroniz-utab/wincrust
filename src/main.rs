@@ -18,7 +18,7 @@ use crust_logging::{extract_logging_level, init_daemon_tracing};
 use crust_plugin_sdk::{PluginContext, PluginHooks, PluginRuntime, log_structured};
 use socket2::SockRef;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use tokio::time::MissedTickBehavior;
 use win2sl_codec::ChannelTable;
 use win2sl_ingest::{ChannelTableHandle, IngestConfig, IngestEngine, IngestMetrics};
@@ -61,6 +61,17 @@ struct Running {
 }
 
 impl Running {
+    /// Records packed but neither delivered nor dropped: what is still in the buffer.
+    fn buffered(&self) -> u64 {
+        let written = self.delivery.written.load(Ordering::Relaxed);
+        let dropped = self.delivery.dropped.load(Ordering::Relaxed);
+        self.metrics
+            .snapshot()
+            .records_packed
+            .saturating_sub(written)
+            .saturating_sub(dropped)
+    }
+
     fn log_summary(&self) {
         let m = self.metrics.snapshot();
         let written = self.delivery.written.load(Ordering::Relaxed);
@@ -73,9 +84,7 @@ impl Running {
                  unmapped={} late={} duplicate={} errors={} seedcrust={}",
                 self.name,
                 m.packets_received,
-                m.records_packed
-                    .saturating_sub(written)
-                    .saturating_sub(dropped),
+                self.buffered(),
                 m.unmapped_channels,
                 m.late_drops,
                 m.duplicate_seconds + m.duplicate_resends,
@@ -123,6 +132,15 @@ fn bind_receivers(receivers: Vec<Receiver>) -> Result<Vec<BoundReceiver>, String
         });
     }
     Ok(bound)
+}
+
+/// Why a Receiver, pump or writer task ended while the process should still be running.
+fn unexpected_end(what: &str, ended: Result<(), JoinError>) -> String {
+    match ended {
+        Ok(()) => format!("{what} stopped unexpectedly"),
+        Err(err) if err.is_panic() => format!("{what} panicked: {err}"),
+        Err(err) => format!("{what} stopped unexpectedly: {err}"),
+    }
 }
 
 /// Run all Receivers until `stop` fires, then flush what is buffered.
@@ -190,13 +208,18 @@ async fn serve(
         tokio::select! {
             _ = stop.recv() => break,
             Some(ended) = engines.join_next() => {
-                return Err(format!("receiver stopped unexpectedly: {ended:?}"));
+                return Err(match ended {
+                    Ok((name, Ok(Ok(())))) => format!("receiver '{name}' stopped unexpectedly"),
+                    Ok((name, Ok(Err(err)))) => format!("receiver '{name}' failed: {err}"),
+                    Ok((name, Err(err))) => format!("receiver '{name}' panicked: {err}"),
+                    Err(err) => unexpected_end("receiver", Err(err)),
+                });
             }
             Some(ended) = pumps.join_next() => {
-                return Err(format!("buffer pump stopped unexpectedly: {ended:?}"));
+                return Err(unexpected_end("buffer pump", ended));
             }
             Some(ended) = writers.join_next() => {
-                return Err(format!("FIFO writer stopped unexpectedly: {ended:?}"));
+                return Err(unexpected_end("FIFO writer", ended));
             }
             _ = summary.tick() => running.iter().for_each(Running::log_summary),
         }
@@ -211,9 +234,10 @@ async fn serve(
     .await;
     running.iter().for_each(Running::log_summary);
     if drained.is_err() {
+        let lost: u64 = running.iter().map(Running::buffered).sum();
         log(
             "WARN",
-            "seedcrust did not take all buffered records before shutdown; they are lost",
+            &format!("seedcrust did not take all buffered records before shutdown; lost={lost}"),
         );
     }
     Ok(())
@@ -302,5 +326,22 @@ mod tests {
         // Binding failed before anything started, so the first socket was released.
         UdpSocket::bind(first_addr).unwrap();
         drop(occupied);
+    }
+
+    /// A task that ended on its own is named, with the reason when there is one.
+    #[tokio::test]
+    async fn unexpected_end_names_the_part_and_why() {
+        assert_eq!(
+            unexpected_end("buffer pump", Ok(())),
+            "buffer pump stopped unexpectedly"
+        );
+        let panicked = tokio::spawn(async { panic!("boom") }).await;
+        let msg = unexpected_end("FIFO writer", panicked);
+        assert!(msg.starts_with("FIFO writer panicked"), "{msg}");
+        assert!(msg.contains("boom"), "{msg}");
+        let cancelled = tokio::spawn(std::future::pending::<()>());
+        cancelled.abort();
+        let msg = unexpected_end("receiver", cancelled.await);
+        assert!(msg.starts_with("receiver stopped unexpectedly"), "{msg}");
     }
 }
