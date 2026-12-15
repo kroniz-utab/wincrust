@@ -31,6 +31,8 @@ const SUMMARY_INTERVAL: Duration = Duration::from_secs(60);
 /// Below the 15 s stop grace set in defaults.toml, so buffered records are reported lost before
 /// the Supervisor SIGKILLs us.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// After that, time for the engines to hand over and count what can no longer be delivered.
+const COUNT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) fn log(level: &str, msg: &str) {
     log_structured(level, PLUGIN_NAME, msg);
@@ -61,30 +63,21 @@ struct Running {
 }
 
 impl Running {
-    /// Records packed but neither delivered nor dropped: what is still in the buffer.
-    fn buffered(&self) -> u64 {
-        let written = self.delivery.written.load(Ordering::Relaxed);
-        let dropped = self.delivery.dropped.load(Ordering::Relaxed);
-        self.metrics
-            .snapshot()
-            .records_packed
-            .saturating_sub(written)
-            .saturating_sub(dropped)
-    }
-
-    fn log_summary(&self) {
-        let m = self.metrics.snapshot();
+    /// Log the totals and return the records packed but neither delivered nor dropped.
+    fn log_summary(&self) -> u64 {
+        // Read before `records_packed`, which only grows, so `buffered` fits the logged numbers.
         let written = self.delivery.written.load(Ordering::Relaxed);
         let dropped = self.delivery.dropped.load(Ordering::Relaxed);
         let connected = self.delivery.connected.load(Ordering::Relaxed);
+        let m = self.metrics.snapshot();
+        let buffered = m.records_packed.saturating_sub(written + dropped);
         log(
             if connected { "INFO" } else { "WARN" },
             &format!(
-                "receiver '{}' totals: packets={} records_sent={written} buffered={} dropped={dropped} \
-                 unmapped={} late={} duplicate={} errors={} seedcrust={}",
+                "receiver '{}' totals: packets={} records_sent={written} buffered={buffered} \
+                 dropped={dropped} unmapped={} late={} duplicate={} errors={} seedcrust={}",
                 self.name,
                 m.packets_received,
-                self.buffered(),
                 m.unmapped_channels,
                 m.late_drops,
                 m.duplicate_seconds + m.duplicate_resends,
@@ -92,6 +85,7 @@ impl Running {
                 if connected { "connected" } else { "waiting" },
             ),
         );
+        buffered
     }
 }
 
@@ -134,33 +128,26 @@ fn bind_receivers(receivers: Vec<Receiver>) -> Result<Vec<BoundReceiver>, String
     Ok(bound)
 }
 
-/// Why a Receiver, pump or writer task ended while the process should still be running.
-fn unexpected_end(what: &str, ended: Result<(), JoinError>) -> String {
-    match ended {
-        Ok(()) => format!("{what} stopped unexpectedly"),
-        Err(err) if err.is_panic() => format!("{what} panicked: {err}"),
-        Err(err) => format!("{what} stopped unexpectedly: {err}"),
-    }
-}
-
 type Engines = JoinSet<(String, Result<Result<(), IngestError>, JoinError>)>;
 
-/// Wait for the first Receiver, pump or writer task to end and say what happened.
+/// Wait until a Receiver ends or a pump or writer panics, and say what happened.
 /// Never returns while there are no tasks, so an idle wincrust stays up.
 async fn first_failure(
     engines: &mut Engines,
     pumps: &mut JoinSet<()>,
     writers: &mut JoinSet<()>,
 ) -> String {
+    // A pump or writer only ends normally because its Receiver did, so leave naming the cause
+    // to the Receiver's own result.
     tokio::select! {
         Some(ended) = engines.join_next() => match ended {
             Ok((name, Ok(Ok(())))) => format!("receiver '{name}' stopped unexpectedly"),
             Ok((name, Ok(Err(err)))) => format!("receiver '{name}' failed: {err}"),
-            Ok((name, Err(err))) => unexpected_end(&format!("receiver '{name}'"), Err(err)),
-            Err(err) => unexpected_end("receiver", Err(err)),
+            Ok((name, Err(err))) => format!("receiver '{name}' failed: {err}"),
+            Err(err) => format!("receiver failed: {err}"),
         },
-        Some(ended) = pumps.join_next() => unexpected_end("buffer pump", ended),
-        Some(ended) = writers.join_next() => unexpected_end("FIFO writer", ended),
+        Some(Err(err)) = pumps.join_next() => format!("buffer pump failed: {err}"),
+        Some(Err(err)) = writers.join_next() => format!("FIFO writer failed: {err}"),
         else => std::future::pending().await,
     }
 }
@@ -209,6 +196,7 @@ async fn serve(
             rx,
             buffered_tx,
             Arc::clone(&delivery),
+            shutdown_rx.clone(),
         ));
         writers.spawn(fifo::forward(
             name.clone(),
@@ -230,20 +218,27 @@ async fn serve(
         tokio::select! {
             _ = stop.recv() => break,
             failure = first_failure(&mut engines, &mut pumps, &mut writers) => return Err(failure),
-            _ = summary.tick() => running.iter().for_each(Running::log_summary),
+            _ = summary.tick() => running.iter().for_each(|r| {
+                r.log_summary();
+            }),
         }
     }
 
     let _ = shutdown_tx.send(true);
     let drained = tokio::time::timeout(DRAIN_TIMEOUT, async {
-        while engines.join_next().await.is_some() {}
-        while pumps.join_next().await.is_some() {}
         while writers.join_next().await.is_some() {}
     })
     .await;
-    running.iter().for_each(Running::log_summary);
     if drained.is_err() {
-        let lost: u64 = running.iter().map(Running::buffered).sum();
+        // Stop delivering first, so the totals below are final.
+        writers.shutdown().await;
+        let _ = tokio::time::timeout(COUNT_TIMEOUT, async {
+            while pumps.join_next().await.is_some() {}
+        })
+        .await;
+    }
+    let lost: u64 = running.iter().map(Running::log_summary).sum();
+    if lost > 0 {
         log(
             "WARN",
             &format!("seedcrust did not take all buffered records before shutdown; lost={lost}"),
@@ -305,6 +300,9 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use win2sl_codec::win::{ChannelBlock, SecondBlock, WinFormat, choose_sample_size};
+    use win2sl_codec::{TzOffset, WinCalendarTime};
+
     use super::*;
 
     fn receiver(name: &str, bind: SocketAddr) -> Receiver {
@@ -337,26 +335,70 @@ mod tests {
         drop(occupied);
     }
 
-    /// Any task ending on its own ends `serve` with an error naming it, so the Supervisor restarts us.
     #[tokio::test]
-    async fn first_failure_names_the_task_and_why() {
+    async fn first_failure_names_the_cause() {
         let (mut engines, mut pumps, mut writers) =
             (Engines::new(), JoinSet::new(), JoinSet::new());
-        engines.spawn(std::future::pending());
-        writers.spawn(std::future::pending());
+        // The pump and writer of a dead Receiver end first; the Receiver is still the one named.
         pumps.spawn(async {});
-        assert_eq!(
-            first_failure(&mut engines, &mut pumps, &mut writers).await,
-            "buffer pump stopped unexpectedly"
-        );
-        writers.spawn(async { panic!("boom") });
-        let msg = first_failure(&mut engines, &mut pumps, &mut writers).await;
-        assert!(msg.starts_with("FIFO writer panicked"), "{msg}");
-        assert!(msg.contains("boom"), "{msg}");
-        engines.spawn(async { ("a".to_string(), Ok(Ok(()))) });
+        writers.spawn(async {});
+        engines.spawn(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            ("a".to_string(), Ok(Ok(())))
+        });
         assert_eq!(
             first_failure(&mut engines, &mut pumps, &mut writers).await,
             "receiver 'a' stopped unexpectedly"
         );
+        engines.spawn(std::future::pending());
+        writers.spawn(async { panic!("boom") });
+        let msg = first_failure(&mut engines, &mut pumps, &mut writers).await;
+        assert!(
+            msg.starts_with("FIFO writer failed") && msg.contains("boom"),
+            "{msg}"
+        );
+    }
+
+    /// A Receiver that dies while running ends `serve`, and so the process, with an error.
+    #[tokio::test]
+    async fn serve_fails_when_a_receiver_dies() {
+        let mut dying = receiver("a", "127.0.0.1:0".parse().unwrap());
+        dying.table = ChannelTable::parse_win2sl_map_bytes(b"0A01 IA.AAA.00 BHZ\n").unwrap();
+        dying.ingest.jitter_secs = 0;
+        // Overflows the flush deadline, so the engine panics on its first mapped data.
+        dying.ingest.max_flush_latency_secs = u64::MAX;
+        let bound = bind_receivers(vec![dying]).unwrap();
+        let addr = bound[0].socket.local_addr().unwrap();
+
+        let second = win2sl_codec::encode_win1_second_block(&SecondBlock {
+            format: WinFormat::Win1,
+            time: WinCalendarTime::from_unix_nanos(1_767_225_600_000_000_000, TzOffset::UTC)
+                .unwrap(),
+            raw_byte7: 0,
+            raw_bytes8_11: [0; 4],
+            channels: vec![ChannelBlock {
+                channel_id: 0x0A01,
+                sample_size: choose_sample_size(&[1, 2]),
+                sample_rate: 2,
+                org_id: None,
+                net_id: None,
+                samples: vec![1, 2],
+                minute_packed: false,
+            }],
+        });
+        let packet = win2sl_codec::udp::encode_unmerged_udp(1, 1, &second.unwrap());
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.send_to(&packet, addr).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_shutdown, stop) = mpsc::unbounded_channel();
+        let served = tokio::time::timeout(
+            Duration::from_secs(5),
+            serve(bound, &dir.path().join("wincrust.fifo"), 4, stop),
+        )
+        .await
+        .expect("serve kept running without its Receiver");
+        let err = served.unwrap_err();
+        assert!(err.contains("receiver 'a' failed"), "{err}");
     }
 }

@@ -16,7 +16,7 @@ Binary hasil build lokal membutuhkan glibc yang setara atau lebih baru dari mesi
 
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo \
-  -v "$PWD/..":/src -w /src/wincrust \
+  -v "$PWD/..":/src -w "/src/$(basename "$PWD")" \
   rust:1-alpine cargo build --release --locked --target x86_64-unknown-linux-musl
 scripts/package.sh target/x86_64-unknown-linux-musl/release/wincrust
 ```
@@ -76,22 +76,24 @@ crustcomp start seedcrust wincrust
 crustcomp logs wincrust
 ```
 
-Perubahan `wincrust.toml` atau map berlaku setelah `crustcomp stop wincrust` lalu `crustcomp start wincrust`. Konfigurasi atau map yang salah membuat wincrust gagal start, dan alasannya ada di log.
+Perubahan `wincrust.toml` atau map berlaku setelah `crustcomp stop wincrust` lalu `crustcomp start wincrust`. `crustcomp reload wincrust` tidak menerapkan apa pun; log hanya mengingatkan bahwa restart diperlukan.
+
+Tanpa `[[receivers]]`, wincrust tetap berjalan dan log memuat `idle`. Sebaliknya, konfigurasi atau map yang salah, atau port UDP yang sudah dipakai, membuat wincrust gagal start tanpa menjalankan satu Receiver pun. Alasannya ada di log.
 
 ## Operasi
 
-Log memuat ringkasan tiap Receiver setiap 60 detik dan sekali lagi saat berhenti. Semua angka dihitung sejak wincrust start:
+Log memuat ringkasan tiap Receiver setiap 60 detik dan sekali lagi saat berhenti. Kecuali `buffered`, semua angka dihitung sejak wincrust start:
 
 | Kolom | Arti |
 |---|---|
 | `packets` | Paket UDP yang diterima |
 | `records_sent` | Record yang sudah ditulis ke FIFO |
-| `buffered` | Record yang masih menunggu `seedcrust` |
+| `buffered` | Record yang saat ini menunggu `seedcrust` |
 | `dropped` | Record baru yang terbuang karena buffer penuh |
 | `unmapped` | Blok data dari Channel ID yang tidak ada di map |
 | `late` | Data yang datang terlalu terlambat untuk dipakai |
 | `duplicate` | Data yang diterima lebih dari sekali |
-| `errors` | Paket yang tidak bisa dibaca sebagai WIN |
+| `errors` | Paket yang tidak bisa dibaca sebagai WIN, atau data yang gagal dikemas menjadi miniSEED |
 | `seedcrust` | `connected`, atau `waiting` jika FIFO belum ada pembacanya |
 
 Peringatan yang perlu ditindaklanjuti:

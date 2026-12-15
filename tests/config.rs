@@ -26,29 +26,6 @@ fn field(line: &str, key: &str) -> String {
         .to_string()
 }
 
-/// Like `wait_stream`, for a stream whose location is not `00`.
-#[track_caller]
-fn wait_stream_at(
-    port: u16,
-    net: &str,
-    sta: &str,
-    loc: &str,
-    want: &std::collections::BTreeMap<i64, i32>,
-) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(40);
-    loop {
-        let got = fetch_at(port, net, sta, loc);
-        if got == *want {
-            return;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{net}.{sta}.{loc}: got {got:?}, want {want:?}"
-        );
-        sleep(Duration::from_millis(500));
-    }
-}
-
 #[test]
 fn idle_without_receivers_and_a_port_held_by_another_process() {
     let mut crust = installed();
@@ -114,7 +91,7 @@ fn configuration_reaches_seedlink_and_reload_applies_nothing() {
         ),
     );
 
-    let (weak, strong, jst, bound) = (free_udp(), free_udp(), free_udp(), free_udp());
+    let [weak, strong, jst, bound] = free_udp_ports();
     crust.write("etc/wincrust/weak.map", "0A01 SMRI BHZ\n");
     crust.write("etc/wincrust/strong.map", "0A01 GE.BKB.00 BHZ\n");
     crust.write("etc/wincrust/jst.map", "0A01 IA.JST.00 BHZ\n");

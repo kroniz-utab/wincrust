@@ -238,15 +238,21 @@ pub fn expected(network: i32, seconds: std::ops::Range<i64>) -> BTreeMap<i64, i3
 
 #[track_caller]
 pub fn wait_stream(port: u16, net: &str, sta: &str, want: &BTreeMap<i64, i32>) {
+    wait_stream_at(port, net, sta, "00", want);
+}
+
+/// Like `wait_stream`, for a stream whose location is not `00`.
+#[track_caller]
+pub fn wait_stream_at(port: u16, net: &str, sta: &str, loc: &str, want: &BTreeMap<i64, i32>) {
     let deadline = Instant::now() + Duration::from_secs(40);
     loop {
-        let got = fetch(port, net, sta);
+        let got = fetch_at(port, net, sta, loc);
         if got == *want {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "{net}.{sta}: got {} samples, want {}",
+            "{net}.{sta}.{loc}: got {} samples, want {}",
             got.len(),
             want.len()
         );
@@ -275,11 +281,14 @@ pub fn installed() -> Crust {
 }
 
 pub fn free_udp() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    let [port] = free_udp_ports();
+    port
+}
+
+/// Distinct free ports: all are held until the last one is chosen.
+pub fn free_udp_ports<const N: usize>() -> [u16; N] {
+    let held: [UdpSocket; N] = std::array::from_fn(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
+    held.map(|sock| sock.local_addr().unwrap().port())
 }
 
 pub fn free_tcp() -> u16 {

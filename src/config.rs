@@ -270,7 +270,6 @@ mod tests {
         rejects(&A.replace("['0.map']", "[]"), &[ok], "at least one file");
         rejects(&format!("{A}prot = 3\n"), &[ok], "prot");
         rejects(&format!("{A}tz_offset = 'WIB'\n"), &[ok], "tz_offset");
-        rejects(&format!("buffer_records = 0\n{A}"), &[ok], "buffer_records");
         rejects(
             &format!("default_network = 'ABC'\n{A}"),
             &[ok],

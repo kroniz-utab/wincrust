@@ -3,17 +3,19 @@
 
 mod common;
 
-use std::io::Read;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use common::*;
 
 const MAPPED: u16 = 0x0A01;
-const UNMAPPED: u16 = 0x0A99;
+const UNMAPPED: u16 = 0x0B99;
+/// Consecutive Channel IDs from `MAPPED` in the map of a directly started wincrust.
+const CHANNELS: u16 = 128;
 
 /// A WIN1 second block carrying `channels` at `second`.
 fn second_block(second: i64, channels: &[(u16, i32)]) -> Vec<u8> {
@@ -67,7 +69,9 @@ impl Direct {
         std::fs::create_dir_all(root.join("etc/wincrust")).unwrap();
         std::fs::write(
             root.join("etc/wincrust/a.map"),
-            format!("{MAPPED:04X} IA.AAA.00 BHZ\n"),
+            (0..CHANNELS)
+                .map(|i| format!("{:04X} IA.S{i:03}.00 BHZ\n", MAPPED + i))
+                .collect::<String>(),
         )
         .unwrap();
         std::fs::write(
@@ -146,21 +150,22 @@ fn mkfifo(path: &Path) {
     assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
 }
 
-/// Read the FIFO until `want` bytes or EOF, as seedcrust's driver would.
-fn read_fifo(path: &Path, want: usize) -> Vec<u8> {
-    let mut file = std::fs::File::open(path).unwrap();
-    let mut out = Vec::new();
-    let mut chunk = [0u8; 4096];
-    while out.len() < want {
-        match file.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => out.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => panic!("{e}"),
-        }
-    }
-    out.truncate(want);
-    out
+/// Read the FIFO until wincrust closes it, as seedcrust's driver would. The bytes come through a
+/// channel, so a writer that never opens the FIFO fails the test instead of hanging it.
+fn spawn_reader(path: &Path) -> Receiver<Vec<u8>> {
+    let (tx, rx) = channel();
+    let path = path.to_owned();
+    std::thread::spawn(move || {
+        let _ = tx.send(std::fs::read(path).unwrap());
+    });
+    rx
+}
+
+#[track_caller]
+fn delivered(reader: &Receiver<Vec<u8>>) -> Vec<u8> {
+    reader
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the FIFO was never opened and closed by wincrust")
 }
 
 #[test]
@@ -215,10 +220,7 @@ fn summary_counts_a_known_mix_exactly_and_is_logged_at_shutdown() {
     let direct = Direct::start(port, &fifo, "");
 
     // A reader so records are delivered, sent, and not buffered or dropped.
-    let reader = std::thread::spawn({
-        let fifo = fifo.clone();
-        move || read_fifo(&fifo, usize::MAX)
-    });
+    let reader = spawn_reader(&fifo);
     direct.wait_log(&format!("listening on udp://0.0.0.0:{port}"));
 
     let now = now_secs();
@@ -245,7 +247,7 @@ fn summary_counts_a_known_mix_exactly_and_is_logged_at_shutdown() {
 
     sleep(Duration::from_millis(300));
     let log = direct.stop();
-    let delivered = reader.join().unwrap();
+    let delivered = delivered(&reader);
     assert_eq!(delivered.len() % 512, 0);
 
     let totals = totals(&log, "a");
@@ -286,13 +288,10 @@ fn small_buffer_without_reader_still_reads_udp_drops_and_later_delivers() {
     direct.wait_log("buffer_records full");
 
     // A reader appears and stays until the writer closes: the records kept are delivered.
-    let reader = std::thread::spawn({
-        let fifo = fifo.clone();
-        move || read_fifo(&fifo, usize::MAX)
-    });
+    let reader = spawn_reader(&fifo);
     sleep(Duration::from_millis(200));
     let log = direct.stop();
-    let delivered = reader.join().unwrap();
+    let delivered = delivered(&reader);
 
     let totals = totals(&log, "a");
     // Every packet was read from UDP even though most records could not be kept.
@@ -313,6 +312,52 @@ fn small_buffer_without_reader_still_reads_udp_drops_and_later_delivers() {
     assert_eq!(sent, delivered.len() as u64 / 512, "{totals}");
     assert!(sent > 0, "nothing delivered in '{totals}'");
     assert_field(&totals, "buffered", "0");
+}
+
+#[test]
+fn stop_delivers_a_final_flush_larger_than_the_buffer() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("wincrust.fifo");
+    mkfifo(&fifo);
+    let port = free_udp();
+    let direct = Direct::start(port, &fifo, "buffer_records = 1");
+    let reader = spawn_reader(&fifo);
+    direct.wait_log("receiver 'a': feeding seedcrust");
+
+    // One second of every channel is still being assembled when the stop begins.
+    let channels: Vec<_> = (0..CHANNELS).map(|i| (MAPPED + i, i32::from(i))).collect();
+    UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .send_to(&win_packet(1, now_secs(), &channels), ("127.0.0.1", port))
+        .unwrap();
+    sleep(Duration::from_millis(200));
+    let log = direct.stop();
+
+    assert_eq!(delivered(&reader).len(), usize::from(CHANNELS) * 512);
+    let totals = totals(&log, "a");
+    assert_field(&totals, "records_sent", &CHANNELS.to_string());
+    assert_field(&totals, "dropped", "0");
+    assert_field(&totals, "buffered", "0");
+    assert!(!log.contains("lost="), "{log}");
+}
+
+#[test]
+fn stop_without_reader_counts_a_final_flush_larger_than_the_buffer_as_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("wincrust.fifo");
+    mkfifo(&fifo);
+    let port = free_udp();
+    let direct = Direct::start(port, &fifo, "buffer_records = 1");
+    direct.wait_log("listening on udp");
+    let channels: Vec<_> = (0..CHANNELS).map(|i| (MAPPED + i, i32::from(i))).collect();
+    UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .send_to(&win_packet(1, now_secs(), &channels), ("127.0.0.1", port))
+        .unwrap();
+    sleep(Duration::from_millis(200));
+    let log = direct.stop();
+    assert!(log.contains(&format!("lost={CHANNELS}")), "{log}");
+    assert_field(&totals(&log, "a"), "buffered", &CHANNELS.to_string());
 }
 
 /// Write a seedcrust.toml whose FIFO driver reads `fifo`, with SeedLink on a free port.

@@ -6,5 +6,5 @@
 # No network: uses default_network from wincrust.toml
 0B01  SMRI  SHZ
 
-# Single-column form: NET.STA.LOC.CHA (the location may be empty)
+# Stream ID in one column: NET.STA.LOC.CHA (the location may be empty)
 0C01  GE.BKB..BHZ

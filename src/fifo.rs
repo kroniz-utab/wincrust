@@ -5,13 +5,15 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncWriteExt, Interest};
 use tokio::net::unix::pipe::{OpenOptions, Sender};
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::sync::watch;
 use win2sl_ingest::IngestFrame;
 
 use crate::log;
 
 const RETRY: Duration = Duration::from_millis(200);
 const WARN_AFTER: Duration = Duration::from_secs(5);
+const DROP_QUIET: Duration = Duration::from_secs(60);
 
 /// Delivery state of one Receiver, read by the periodic summary.
 #[derive(Default)]
@@ -21,47 +23,37 @@ pub struct Delivery {
     pub dropped: AtomicU64,
 }
 
-/// Warns once when the writer buffer fills, and again after it drains and refills.
-#[derive(Default)]
-struct FullWarning {
-    warned: bool,
-}
-
-impl FullWarning {
-    /// A record was accepted, leaving `queued` in the buffer. Only a buffer that was empty before
-    /// ends the episode: a slow reader frees one slot at a time and would otherwise warn per record.
-    fn accepted(&mut self, queued: usize) {
-        if queued <= 1 {
-            self.warned = false;
-        }
-    }
-
-    /// Whether this drop is the first of the current full-buffer episode.
-    fn full(&mut self) -> bool {
-        if self.warned {
-            return false;
-        }
-        self.warned = true;
-        true
-    }
+/// Whether a drop at `now` starts a new outage. A slow reader drops on and off for as long as it
+/// is slow, so only a long stretch without drops ends an outage.
+fn starts_outage(last_drop: &mut Option<Instant>, now: Instant) -> bool {
+    last_drop
+        .replace(now)
+        .is_none_or(|last| now.duration_since(last) >= DROP_QUIET)
 }
 
 /// Drain a Receiver's engine channel into the bounded writer channel.
 ///
-/// Never blocks on the writer channel, so the engine keeps reading UDP while `seedcrust` is away.
+/// Drops what does not fit, so the engine keeps reading UDP while `seedcrust` is away. Once
+/// `shutdown` is set there is no more UDP to read, so the final records wait for room instead.
 pub async fn pump(
     receiver: String,
     mut engine_rx: mpsc::Receiver<IngestFrame>,
     tx: mpsc::Sender<IngestFrame>,
     delivery: Arc<Delivery>,
+    shutdown: watch::Receiver<bool>,
 ) {
-    let mut warning = FullWarning::default();
+    let mut last_drop = None;
     while let Some(frame) = engine_rx.recv().await {
         match tx.try_send(frame) {
-            Ok(()) => warning.accepted(tx.max_capacity() - tx.capacity()),
-            Err(mpsc::error::TrySendError::Full(_)) => {
+            // The writer is gone once the drain times out. Keep taking records, so the engine can
+            // finish and count all of them as lost.
+            Ok(()) | Err(TrySendError::Closed(_)) => {}
+            Err(TrySendError::Full(frame)) if *shutdown.borrow() => {
+                let _ = tx.send(frame).await;
+            }
+            Err(TrySendError::Full(_)) => {
                 delivery.dropped.fetch_add(1, Ordering::Relaxed);
-                if warning.full() {
+                if starts_outage(&mut last_drop, Instant::now()) {
                     log(
                         "WARN",
                         &format!(
@@ -70,7 +62,6 @@ pub async fn pump(
                     );
                 }
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => break,
         }
     }
 }
@@ -238,6 +229,7 @@ mod tests {
             engine_rx,
             writer_tx,
             Arc::clone(&delivery),
+            watch::channel(false).1,
         ));
         let writer_task = tokio::spawn(forward(
             "a".to_string(),
@@ -283,19 +275,18 @@ mod tests {
     }
 
     #[test]
-    fn full_buffer_warns_once_per_outage_not_once_per_process() {
-        let mut warning = FullWarning::default();
-        // One outage: many drops, one warning.
-        assert!(warning.full());
-        assert!(!warning.full());
-        assert!(!warning.full());
-        // A slow reader freed one slot of a buffer that is still full: same episode.
-        warning.accepted(8);
-        assert!(!warning.full());
-        // The buffer drained, so the next outage is warned about again.
-        warning.accepted(1);
-        assert!(warning.full());
-        assert!(!warning.full());
+    fn drops_on_and_off_are_one_outage_until_a_quiet_stretch() {
+        let start = Instant::now();
+        let mut last_drop = None;
+        assert!(starts_outage(&mut last_drop, start));
+        for secs in [0, 10, 69, 128] {
+            let now = start + Duration::from_secs(secs);
+            assert!(!starts_outage(&mut last_drop, now), "at {secs} s");
+        }
+        assert!(starts_outage(
+            &mut last_drop,
+            start + Duration::from_secs(128) + DROP_QUIET
+        ));
     }
 
     #[tokio::test]
