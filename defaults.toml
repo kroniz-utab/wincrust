@@ -21,3 +21,7 @@ receivers = []
 
 [logging]
 level = "info"
+
+# The Supervisor's stop grace must outlast wincrust's 10 s drain, or it SIGKILLs us mid-flush.
+[supervisor]
+stop_grace_timeout_secs = 15
