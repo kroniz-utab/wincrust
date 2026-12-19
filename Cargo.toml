@@ -1,0 +1,29 @@
+[package]
+name = "wincrust"
+description = "CrustComP Plugin receiving live WIN telemetry over UDP or MQTT and feeding it to seedcrust"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+crustcomp-sdk = "0.1.1"
+win2sl-codec = "0.1.0"
+win2sl-ingest = "0.1.0"
+rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
+serde = { version = "1", features = ["derive"] }
+socket2 = "0.6"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
+
+[dev-dependencies]
+seedcrust-seismic = "0.1.2"
+tempfile = "3"
+toml = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
