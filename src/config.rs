@@ -6,7 +6,9 @@ use serde::Deserialize;
 use win2sl_codec::{ChannelMappingOptions, ChannelTable, TzOffset};
 use win2sl_ingest::IngestConfig;
 
-#[derive(Debug, Deserialize)]
+use crate::mq2raw::{Mq2rawConfig, Subscription};
+
+#[derive(Deserialize)]
 #[serde(default)]
 pub struct WincrustConfig {
     pub default_network: String,
@@ -26,26 +28,24 @@ impl Default for WincrustConfig {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReceiverConfig {
     pub name: String,
-    pub port: u16,
+    /// UDP port. A Receiver has either this or `mq2raw`.
+    pub port: Option<u16>,
+    pub mq2raw: Option<Mq2rawConfig>,
     pub maps: Vec<PathBuf>,
-    #[serde(default = "any_address")]
-    pub bind: IpAddr,
+    pub bind: Option<IpAddr>,
     #[serde(default)]
     pub tz_offset: Option<String>,
 }
 
-fn any_address() -> IpAddr {
-    Ipv4Addr::UNSPECIFIED.into()
-}
-
 /// A validated Receiver, ready to hand to the ingest engine.
-#[derive(Debug)]
 pub struct Receiver {
     pub name: String,
+    /// Where the WIN data comes from; `None` is UDP on `ingest.bind_addr`.
+    pub mq2raw: Option<Subscription>,
     pub ingest: IngestConfig,
     pub table: ChannelTable,
 }
@@ -71,21 +71,28 @@ impl WincrustConfig {
         for rx in &self.receivers {
             let name = rx.name.as_str();
             if name.trim().is_empty() {
-                return Err(format!("receiver on port {} has an empty name", rx.port));
+                return Err("a receiver has an empty name".into());
             }
             let fail = |msg: String| format!("receiver '{name}': {msg}");
             if !names.insert(name) {
                 return Err(fail("name is used by more than one receiver".into()));
             }
-            if rx.port == 0 {
-                return Err(fail("port must be 1-65535".into()));
-            }
-            if let Some(other) = ports.insert(rx.port, name) {
-                return Err(fail(format!(
-                    "port {} is already used by receiver '{other}'",
-                    rx.port
-                )));
-            }
+            let (port, mq2raw) = match (rx.port, &rx.mq2raw) {
+                (Some(0), None) => return Err(fail("port must be 1-65535".into())),
+                (Some(port), None) => {
+                    if let Some(other) = ports.insert(port, name) {
+                        return Err(fail(format!(
+                            "port {port} is already used by receiver '{other}'"
+                        )));
+                    }
+                    (port, None)
+                }
+                (None, Some(_)) if rx.bind.is_some() => {
+                    return Err(fail("bind applies to port, not to mq2raw".into()));
+                }
+                (None, Some(mq2raw)) => (0, Some(mq2raw.load(root).map_err(fail)?)),
+                _ => return Err(fail("needs either port or mq2raw".into())),
+            };
             if rx.maps.is_empty() {
                 return Err(fail("maps must list at least one file".into()));
             }
@@ -97,7 +104,7 @@ impl WincrustConfig {
                 None => TzOffset::UTC,
             };
             let ingest = IngestConfig {
-                bind_addr: SocketAddr::new(rx.bind, rx.port),
+                bind_addr: SocketAddr::new(rx.bind.unwrap_or(Ipv4Addr::UNSPECIFIED.into()), port),
                 tz_offset,
                 mapping_options: ChannelMappingOptions {
                     default_network: default_network.to_string(),
@@ -141,6 +148,7 @@ impl WincrustConfig {
 
             out.push(Receiver {
                 name: name.to_string(),
+                mq2raw,
                 ingest,
                 table: ChannelTable::concat(tables),
             });
@@ -215,7 +223,7 @@ mod tests {
 
     #[track_caller]
     fn rejects(config: &str, maps: &[&str], needle: &str) {
-        let err = load(config, maps).unwrap_err();
+        let err = load(config, maps).err().expect("config was accepted");
         assert!(err.contains(needle), "{err}");
     }
 
@@ -278,6 +286,53 @@ mod tests {
     }
 
     #[test]
+    fn mq2raw_receivers_are_validated() {
+        let ok = "0A01 IA.AAA BHZ";
+        let base = "[[receivers]]\nname = 'm'\nmaps = ['0.map']\n";
+        let with = |table: &str| format!("{base}mq2raw = {{ {table} }}\n");
+        let target = |table: &str| {
+            let rx = load(&with(table), &[ok]).unwrap_or_else(|e| panic!("{table}: {e}"));
+            rx[0].mq2raw.as_ref().unwrap().to_string()
+        };
+        assert_eq!(target("host = 'h'"), "mqtt://h:1883 topic 'win/data'");
+        // Any existing file will do as the CA: its contents are read when connecting.
+        assert_eq!(
+            target("host = 'h', topic = 'win/+', qos = 1, ca_file = '0.map'"),
+            "mqtts://h:8883 topic 'win/+'"
+        );
+        target("host = 'h', client_id = 'c', username = 'u', password = 'p'");
+
+        rejects(base, &[ok], "either port or mq2raw");
+        rejects(
+            &format!("{base}port = 1\nmq2raw = {{ host = 'h' }}\n"),
+            &[ok],
+            "either port or mq2raw",
+        );
+        rejects(
+            &format!("{base}bind = '127.0.0.1'\nmq2raw = {{ host = 'h' }}\n"),
+            &[ok],
+            "bind applies to port",
+        );
+        for (table, needle) in [
+            ("host = ''", "mq2raw.host"),
+            ("host = 'h', port = 0", "mq2raw.port"),
+            ("host = 'h', topic = 'win/#/x'", "mq2raw.topic"),
+            ("host = 'h', qos = 3", "mq2raw.qos"),
+            ("host = 'h', client_id = ''", "mq2raw.client_id"),
+            ("host = 'h', password = 'p'", "mq2raw.username"),
+            ("host = 'h', ca_file = 'none.pem'", "none.pem"),
+            ("host = 'h', cert_file = '0.map'", "set together"),
+            (
+                "host = 'h', cert_file = '0.map', key_file = '0.map'",
+                "needs mq2raw.ca_file",
+            ),
+            ("host = 'h', tpoic = 'x'", "tpoic"),
+        ] {
+            rejects(&with(table), &[ok], needle);
+        }
+    }
+
+    #[test]
     fn map_that_is_a_fifo_is_rejected_without_hanging() {
         let dir = tempfile::tempdir().unwrap();
         let fifo = dir.path().join("0.map");
@@ -299,7 +354,7 @@ mod tests {
         let result = rx
             .recv_timeout(std::time::Duration::from_secs(2))
             .expect("load_receivers blocked on FIFO map");
-        let err = result.unwrap_err();
+        let err = result.err().expect("config was accepted");
         assert!(err.contains("0.map"), "{err}");
         assert!(err.contains("not a regular file"), "{err}");
     }
@@ -316,7 +371,7 @@ mod tests {
 
     #[test]
     fn buffer_records_must_be_at_least_one() {
-        let err = load("buffer_records = 0\n", &[]).unwrap_err();
+        let err = load("buffer_records = 0\n", &[]).err().unwrap();
         assert!(err.contains("buffer_records"), "{err}");
         // The engine keeps its own default capacity; buffer_records belongs to the pump.
         let rx = load("buffer_records = 5\n", &[]).unwrap();

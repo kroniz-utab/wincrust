@@ -1,6 +1,6 @@
 name = "wincrust"
 version = "0.1.0"
-description = "Live WIN telemetry receiver feeding seedcrust"
+description = "Live WIN telemetry receiver (UDP and MQTT) feeding seedcrust"
 entrypoint = "wincrust"
 crustcomp_api = "^0.1.0"
 ipc_proto = "1.0"

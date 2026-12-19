@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crust_mseed::{DecodedSamples, parse_record};
+use seedcrust_seismic::mseed::{DecodedSamples, parse_record};
 use win2sl_codec::udp::encode_unmerged_udp;
 use win2sl_codec::win::{ChannelBlock, SecondBlock, WinFormat, choose_sample_size};
 use win2sl_codec::{TzOffset, WinCalendarTime, encode_win1_second_block};
@@ -150,16 +150,8 @@ pub fn send_second(sock: &UdpSocket, port: u16, pkt_no: u8, network: i32, second
     );
 }
 
-/// Send one WIN second to an explicit address, stamped in `tz` like a sender in that zone.
-/// The samples still come from the UTC `second`, so `expected` stays the UTC truth.
-pub fn send_second_at(
-    sock: &UdpSocket,
-    addr: SocketAddr,
-    pkt_no: u8,
-    network: i32,
-    second: i64,
-    tz: TzOffset,
-) {
+/// One WIN second as `[BCD time][channel block]`, stamped in `tz`.
+pub fn second_block(network: i32, second: i64, tz: TzOffset) -> Vec<u8> {
     let samples = samples(network, second);
     let block = SecondBlock {
         format: WinFormat::Win1,
@@ -176,7 +168,20 @@ pub fn send_second_at(
             minute_packed: false,
         }],
     };
-    let packet = encode_unmerged_udp(pkt_no, pkt_no, &encode_win1_second_block(&block).unwrap());
+    encode_win1_second_block(&block).unwrap()
+}
+
+/// Send one WIN second to an explicit address, stamped in `tz` like a sender in that zone.
+/// The samples still come from the UTC `second`, so `expected` stays the UTC truth.
+pub fn send_second_at(
+    sock: &UdpSocket,
+    addr: SocketAddr,
+    pkt_no: u8,
+    network: i32,
+    second: i64,
+    tz: TzOffset,
+) {
+    let packet = encode_unmerged_udp(pkt_no, pkt_no, &second_block(network, second, tz));
     sock.send_to(&packet, addr).unwrap();
 }
 

@@ -183,7 +183,7 @@ mod tests {
     use std::process::Command;
 
     use super::*;
-    use crust_mseed::{NsTime, SourceId};
+    use seedcrust_seismic::mseed::{NsTime, SourceId};
     use tokio::io::AsyncReadExt;
     use win2sl_ingest::PackedRecord;
 

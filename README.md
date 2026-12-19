@@ -1,14 +1,23 @@
 # wincrust
 
-CrustComP Plugin yang menerima telemetri WIN real-time lewat UDP dan meneruskannya ke `seedcrust`. Stasiun WIN lalu tersedia lewat SeedLink, `crustarc`, `crust-watcher`, dan `crust-fdsnws` seperti stasiun lain.
+CrustComP Plugin yang menerima telemetri WIN real-time lewat UDP atau MQTT dan meneruskannya ke `seedcrust`. Stasiun WIN lalu tersedia lewat SeedLink, `crustarc`, `crust-watcher`, dan `crust-fdsnws` seperti stasiun lain.
 
 ## Pemasangan
 
 `seedcrust` harus sudah terpasang. Tanpa itu, install ditolak dengan pesan `missing required dependency 'seedcrust'`.
 
+Marketplace didaftarkan lewat URL release HTTPS (marketplace.toml dan arsip Plugin adalah aset release yang sama). Untuk build lokal, katalog dan arsipnya harus berada di folder biasa yang sama: checkout git dibaca sebagai Marketplace Git yang hanya meng-clone file ter-commit, sedangkan `dist/` di-ignore. Karena itu kemas dulu, lalu salin katalog dan arsipnya ke folder biasa:
+
 ```bash
-scripts/package.sh                      # membuat dist/wincrust-<versi>.tar.zst dan dist/marketplace.toml
-crustcomp marketplace add wincrust "$PWD/dist"
+crustcomp marketplace add wincrust https://github.com/kroniz-utab/wincrust/releases/latest/download
+# atau kunci ke satu tag: .../releases/download/v0.1.0
+crustcomp plugin install wincrust@wincrust
+```
+
+```bash
+scripts/package.sh                      # membuat dist/wincrust-<versi>.tar.zst dan memperbarui marketplace.toml
+mkdir -p /tmp/wincrust-marketplace && cp marketplace.toml /tmp/wincrust-marketplace/ && cp -r dist /tmp/wincrust-marketplace/dist
+crustcomp marketplace add wincrust /tmp/wincrust-marketplace
 crustcomp plugin install wincrust@wincrust
 ```
 
@@ -16,12 +25,12 @@ Binary hasil build lokal membutuhkan glibc yang setara atau lebih baru dari mesi
 
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo \
-  -v "$PWD/..":/src -w "/src/$(basename "$PWD")" \
+  -v "$PWD":/src -w /src \
   rust:1-alpine cargo build --release --locked --target x86_64-unknown-linux-musl
 scripts/package.sh target/x86_64-unknown-linux-musl/release/wincrust
 ```
 
-`dist/` berisi arsip dan katalog yang memuat sha256-nya, jadi keduanya selalu satu paket dan tidak di-commit. Untuk server lain, salin seluruh `dist/` ke sana, lalu jalankan `marketplace add` dan `plugin install` dengan path folder itu.
+`marketplace.toml` di root menamai arsip di `dist/` beserta sha256-nya, jadi keduanya harus dikemas dengan `scripts/package.sh` yang sama. `dist/` tidak di-commit. Untuk server lain, salin `marketplace.toml` dan `dist/` ke folder yang sama di sana, lalu jalankan `marketplace add` dan `plugin install` dengan path folder itu. Katalog untuk rilis di GitHub dibuat dengan `scripts/package.sh --archive-base-url https://github.com/kroniz-utab/wincrust/releases/download/<tag>`, sehingga `archive` menunjuk URL aset release, bukan `dist/`. Kedua bentuk katalog diverifikasi ulang oleh skrip terhadap `plugin.toml` dan sha256 arsip sebelum ditulis.
 
 ## Konfigurasi
 
@@ -46,6 +55,8 @@ tz_offset = "JST"               # opsional, default "UTC"
 `default_network` dipakai untuk baris map yang tidak menulis network; network yang ditulis di map selalu menang. `bind` membatasi Receiver ke satu alamat, sehingga paket yang dikirim ke alamat lain pada port yang sama tidak diterima. `tz_offset` adalah zona waktu stempel WIN dari pengirim: data yang dikirim dalam JST disimpan pada waktu UTC yang benar.
 
 Channel ID harus unik di dalam satu Receiver, tetapi boleh dipakai lagi di Receiver lain. Jaringan yang Channel ID-nya bentrok harus dikirim ke port berbeda. Opsi lain ada di [defaults.toml](defaults.toml).
+
+Receiver juga bisa mengambil data dari broker MQTT (misalnya Mosquitto); lihat [Menerima dari MQTT](#menerima-dari-mqtt-mq2raw).
 
 **2. Channel Map**, formatnya sama dengan `win2sl.map`. Lihat [examples/wincrust.map](examples/wincrust.map).
 
@@ -78,7 +89,42 @@ crustcomp logs wincrust
 
 Perubahan `wincrust.toml` atau map berlaku setelah `crustcomp stop wincrust` lalu `crustcomp start wincrust`. `crustcomp reload wincrust` tidak menerapkan apa pun; log hanya mengingatkan bahwa restart diperlukan.
 
+Broker MQTT yang belum bisa dihubungi tidak menggagalkan start: wincrust terus mencoba setiap 5 detik.
+
 Tanpa `[[receivers]]`, wincrust tetap berjalan dan log memuat `idle`. Sebaliknya, konfigurasi atau map yang salah, atau port UDP yang sudah dipakai, membuat wincrust gagal start tanpa menjalankan satu Receiver pun. Alasannya ada di log.
+
+## Menerima dari MQTT (mq2raw)
+
+Jika data WIN dikirim ke broker dengan `raw2mq`, wincrust menggantikan `mq2raw`: shared memory dan paket WIN tidak diperlukan di server penerima. Isi `mq2raw` sebagai pengganti `port`; map, `tz_offset`, dan `seedcrust.toml` tetap sama.
+
+```toml
+[[receivers]]
+name = "network-mq"
+maps = ["etc/wincrust/mq.map"]
+
+[receivers.mq2raw]
+host = "broker.example"
+topic = "win/data"
+```
+
+| Opsi `mq2raw` (C) | Kunci di `[receivers.mq2raw]` | Default |
+|---|---|---|
+| `host` | `host` | wajib diisi |
+| `-p` | `port` | 1883, atau 8883 dengan TLS |
+| `-t` | `topic` | `win/data` |
+| `-q` | `qos` | 0 |
+| `-i` | `client_id` | dibuat oleh broker |
+| `-u`, `-P` | `username`, `password` | tanpa login |
+| `-s` dengan `-c` | `ca_file` (mengisinya mengaktifkan TLS) | tanpa TLS |
+| `-C`, `-k` | `cert_file`, `key_file` | tanpa sertifikat klien |
+| `out_key`, `shm_size`, `-a`, `-b`, `-D` | tidak diperlukan | |
+
+- Untuk broker dengan sertifikat CA publik, isi `ca_file` dengan bundel CA sistem, misalnya `/etc/ssl/certs/ca-certificates.crt`.
+- Tanpa TLS, password dikirim apa adanya lewat jaringan. Batasi juga izin baca `wincrust.toml` karena password tersimpan di sana.
+- Agar data yang terbit saat wincrust mati tetap terkirim, isi `client_id`, pakai `qos = 1`, dan jalankan `raw2mq -q 1`. `client_id` harus unik di satu broker, dan jumlah pesan yang disimpan dibatasi oleh konfigurasi broker.
+- Data yang hilang karena `raw2mq` terputus dari broker tidak bisa dipulihkan: `raw2mq` membuangnya.
+- Jalankan `raw2mq` tanpa `-a` dan `-j`. Format ASCII dan JSON bukan WIN dan dihitung sebagai `errors`, jadi hindari topic seperti `win/#` jika pengirim juga menerbitkannya.
+- `recvt` yang mengisi shared memory untuk `raw2mq` harus memakai mode biasa. Record dari `recvt -a`, `-A`, `-N`, atau `-M` bisa bukan detik WIN standar.
 
 ## Operasi
 
@@ -86,20 +132,22 @@ Log memuat ringkasan tiap Receiver setiap 60 detik dan sekali lagi saat berhenti
 
 | Kolom | Arti |
 |---|---|
-| `packets` | Paket UDP yang diterima |
+| `packets` | Paket UDP atau pesan MQTT yang diterima |
 | `records_sent` | Record yang sudah ditulis ke FIFO |
 | `buffered` | Record yang saat ini menunggu `seedcrust` |
 | `dropped` | Record baru yang terbuang karena buffer penuh |
 | `unmapped` | Blok data dari Channel ID yang tidak ada di map |
 | `late` | Data yang datang terlalu terlambat untuk dipakai |
 | `duplicate` | Data yang diterima lebih dari sekali |
-| `errors` | Paket yang tidak bisa dibaca sebagai WIN, atau data yang gagal dikemas menjadi miniSEED |
+| `errors` | Paket atau pesan yang tidak bisa dibaca sebagai WIN, atau data yang gagal dikemas menjadi miniSEED |
 | `seedcrust` | `connected`, atau `waiting` jika FIFO belum ada pembacanya |
 
 Peringatan yang perlu ditindaklanjuti:
 
 - **`has no reader`**: jalankan `seedcrust`, lalu pastikan `fifo_path` di `seedcrust.toml` menunjuk ke file yang sama dengan `fifo_path` wincrust.
 - **`seedcrust stopped reading`**: `seedcrust` berhenti. Record ditahan di memori dan dikirim setelah `seedcrust` kembali. Isi buffer hilang jika wincrust ikut mati.
+- **`no connection to mqtt://...`**: broker tidak bisa dihubungi atau menolak login; alasannya ada dalam kurung. wincrust terus mencoba, dan `subscribed to` muncul setelah berhasil.
+- **`broker refused the subscription`**: user tersebut tidak diizinkan membaca topic itu. Perbaiki ACL broker, lalu restart wincrust.
 - **`buffer_records full`**: data baru sedang terbuang. Hidupkan kembali `seedcrust`, atau naikkan `buffer_records` jika gangguan seperti ini sering lama.
 - **`lost=N`**: saat wincrust berhenti, `N` record belum terkirim dalam 10 detik dan hilang. Agar tidak terulang, pastikan `seedcrust` berjalan sebelum menghentikan wincrust.
 
@@ -107,8 +155,10 @@ Jika sebuah Receiver gagal, wincrust berhenti dengan error dan Supervisor menyal
 
 ## Pengembangan
 
-Repo `crustcomp`, `seedcrust`, dan `win2sc` harus ada di folder induk yang sama. Test end-to-end memakai binary debug dari `crustcomp` dan `seedcrust`.
+Build mengambil dependensi dari crates.io. Untuk test end-to-end, siapkan direktori paket Plugin di `../seedcrust/plugins/seedcrust` serta binary `crustcomp` dan `seedcrust`. Arahkan `CRUSTCOMP_BIN` dan `SEEDCRUST_BIN` ke binary yang ingin diuji. Secara default, test memakai `target/debug/` dari checkout masing-masing di folder induk.
 
 ```bash
-cargo test
+cargo test --locked
 ```
+
+Lihat [footprint dependensi](docs/dependency-footprint.md) untuk versi crate yang dipakai dan repo GitHub tempat melaporkan bug upstream.

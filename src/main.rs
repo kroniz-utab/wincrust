@@ -1,10 +1,11 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-//! `wincrust` CrustComP Plugin: receives live WIN telemetry on one or more UDP ports and feeds
-//! miniSEED records to `seedcrust` through its `mseedfifo` Driver.
+//! `wincrust` CrustComP Plugin: receives live WIN telemetry over UDP or from an MQTT broker and
+//! feeds miniSEED records to `seedcrust` through its `mseedfifo` Driver.
 
 mod config;
 mod fifo;
+mod mq2raw;
 
 use std::net::{SocketAddr, UdpSocket};
 use std::path::Path;
@@ -13,9 +14,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use crust_config::CrustRoot;
-use crust_logging::{extract_logging_level, init_daemon_tracing};
-use crust_plugin_sdk::{PluginContext, PluginHooks, PluginRuntime, log_structured};
+use crustcomp_sdk::config::CrustRoot;
+use crustcomp_sdk::logging::{extract_logging_level, init_daemon_tracing};
+use crustcomp_sdk::plugin::{PluginContext, PluginHooks, PluginRuntime, log_structured};
 use socket2::SockRef;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinSet};
@@ -25,8 +26,11 @@ use win2sl_ingest::{ChannelTableHandle, IngestConfig, IngestEngine, IngestError,
 
 use crate::config::{Receiver, WincrustConfig};
 use crate::fifo::Delivery;
+use crate::mq2raw::Subscription;
 
 const PLUGIN_NAME: &str = "wincrust";
+/// MQTT messages waiting for an engine. It rarely lags, as `pump` never lets it block.
+const PAYLOAD_QUEUE: usize = 256;
 const SUMMARY_INTERVAL: Duration = Duration::from_secs(60);
 /// Below the 15 s stop grace set in defaults.toml, so buffered records are reported lost before
 /// the Supervisor SIGKILLs us.
@@ -89,15 +93,20 @@ impl Running {
     }
 }
 
-/// A Receiver whose UDP socket is already bound, before any task starts.
+enum Input {
+    Udp(UdpSocket),
+    Mq2raw(Box<Subscription>),
+}
+
+/// A Receiver whose UDP socket, if it has one, is already bound, before any task starts.
 struct BoundReceiver {
     name: String,
     ingest: IngestConfig,
     table: ChannelTable,
-    socket: UdpSocket,
+    input: Input,
 }
 
-/// Bind every Receiver's socket with exclusive (no `SO_REUSEADDR`) std sockets.
+/// Bind every UDP Receiver's socket with exclusive (no `SO_REUSEADDR`) std sockets.
 ///
 /// Runs before the control socket is bound, so a port conflict rejects the whole config
 /// instead of leaving some Receivers running.
@@ -105,10 +114,20 @@ fn bind_receivers(receivers: Vec<Receiver>) -> Result<Vec<BoundReceiver>, String
     let mut bound = Vec::with_capacity(receivers.len());
     for Receiver {
         name,
+        mq2raw,
         ingest,
         table,
     } in receivers
     {
+        if let Some(subscription) = mq2raw {
+            bound.push(BoundReceiver {
+                name,
+                ingest,
+                table,
+                input: Input::Mq2raw(Box::new(subscription)),
+            });
+            continue;
+        }
         let addr: SocketAddr = ingest.bind_addr;
         let socket =
             UdpSocket::bind(addr).map_err(|e| format!("receiver '{name}': udp://{addr}: {e}"))?;
@@ -122,7 +141,7 @@ fn bind_receivers(receivers: Vec<Receiver>) -> Result<Vec<BoundReceiver>, String
             name,
             ingest,
             table,
-            socket,
+            input: Input::Udp(socket),
         });
     }
     Ok(bound)
@@ -169,24 +188,44 @@ async fn serve(
         name,
         ingest,
         table,
-        socket,
+        input,
     } in receivers
     {
         let addr = ingest.bind_addr;
         let channels = table.entries().len();
-        let socket = tokio::net::UdpSocket::from_std(socket)
-            .map_err(|e| format!("receiver '{name}': udp://{addr}: {e}"))?;
-        let (rx, metrics, engine) = IngestEngine::spawn_with_socket(
-            ingest,
-            socket,
-            ChannelTableHandle::new(table),
-            shutdown_rx.clone(),
-        )
-        .map_err(|e| format!("receiver '{name}': udp://{addr}: {e}"))?;
-        log(
-            "INFO",
-            &format!("receiver '{name}' listening on udp://{addr} with {channels} channel(s)"),
-        );
+        let table = ChannelTableHandle::new(table);
+        let (rx, metrics, engine) = match input {
+            Input::Udp(socket) => {
+                let handles = tokio::net::UdpSocket::from_std(socket)
+                    .map_err(IngestError::from)
+                    .and_then(|socket| {
+                        IngestEngine::spawn_with_socket(ingest, socket, table, shutdown_rx.clone())
+                    })
+                    .map_err(|e| format!("receiver '{name}': udp://{addr}: {e}"))?;
+                log(
+                    "INFO",
+                    &format!(
+                        "receiver '{name}' listening on udp://{addr} with {channels} channel(s)"
+                    ),
+                );
+                handles
+            }
+            Input::Mq2raw(subscription) => {
+                let (tx, payloads) = mpsc::channel(PAYLOAD_QUEUE);
+                let handles =
+                    IngestEngine::spawn_with_payloads(ingest, payloads, table, shutdown_rx.clone())
+                        .map_err(|e| format!("receiver '{name}': {e}"))?;
+                log(
+                    "INFO",
+                    &format!(
+                        "receiver '{name}' connecting to {subscription} with {channels} channel(s)"
+                    ),
+                );
+                // Not joined: it ends with the engine, and the engine ends if it panics.
+                tokio::spawn(mq2raw::subscribe(name.clone(), *subscription, tx));
+                handles
+            }
+        };
         let engine_name = name.clone();
         engines.spawn(async move { (engine_name, engine.await) });
         let delivery = Arc::new(Delivery::default());
@@ -308,6 +347,7 @@ mod tests {
     fn receiver(name: &str, bind: SocketAddr) -> Receiver {
         Receiver {
             name: name.to_string(),
+            mq2raw: None,
             ingest: IngestConfig {
                 bind_addr: bind,
                 ..IngestConfig::default()
@@ -368,7 +408,10 @@ mod tests {
         // Overflows the flush deadline, so the engine panics on its first mapped data.
         dying.ingest.max_flush_latency_secs = u64::MAX;
         let bound = bind_receivers(vec![dying]).unwrap();
-        let addr = bound[0].socket.local_addr().unwrap();
+        let Input::Udp(socket) = &bound[0].input else {
+            panic!("expected a UDP receiver");
+        };
+        let addr = socket.local_addr().unwrap();
 
         let second = win2sl_codec::encode_win1_second_block(&SecondBlock {
             format: WinFormat::Win1,

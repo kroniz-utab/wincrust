@@ -8,6 +8,7 @@ use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::*;
+use crustcomp_sdk::marketplace::{MarketplaceCatalog, sha256_hex};
 
 #[test]
 fn install_gate_two_receivers_and_seedcrust_outage() {
@@ -26,13 +27,39 @@ fn install_gate_two_receivers_and_seedcrust_outage() {
         "seedcrust",
     );
 
+    // Install from the Marketplace catalog, with the packed archive placed beside it.
+    let marketplace = crust.dir.path().join("marketplace");
+    std::fs::create_dir_all(&marketplace).unwrap();
+    let archive_name = "wincrust.tar.zst";
+    std::fs::copy(&wincrust, marketplace.join(archive_name)).unwrap();
+    let catalog_path = here.join("marketplace.toml");
+    let mut catalog = MarketplaceCatalog::from_toml_str(
+        &catalog_path,
+        &std::fs::read_to_string(&catalog_path).unwrap(),
+    )
+    .unwrap();
+    catalog.plugins[0].archive = archive_name.to_string();
+    catalog.plugins[0].sha256 = sha256_hex(&std::fs::read(&wincrust).unwrap());
+    std::fs::write(
+        marketplace.join("marketplace.toml"),
+        catalog.to_toml_string().unwrap(),
+    )
+    .unwrap();
+    let source = marketplace.to_str().unwrap();
+    crust.run(&["marketplace", "add", "wincrust", source]);
+    assert!(
+        crust
+            .run(&["plugin", "search", "wincrust"])
+            .contains("wincrust@wincrust")
+    );
+
     // Install gate.
     let err = crust
-        .try_run(&["plugin", "install", &wincrust])
+        .try_run(&["plugin", "install", "wincrust@wincrust"])
         .unwrap_err();
     assert!(err.contains("seedcrust"), "{err}");
     crust.run(&["plugin", "install", &seedcrust]);
-    crust.run(&["plugin", "install", &wincrust]);
+    crust.run(&["plugin", "install", "wincrust@wincrust"]);
     crust
         .try_run(&["plugin", "remove", "seedcrust"])
         .unwrap_err();

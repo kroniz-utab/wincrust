@@ -10,13 +10,28 @@ fifo_path = "var/run/wincrust.fifo"
 # Records each Receiver holds in memory while seedcrust is down (512 bytes of data each).
 buffer_records = 131072
 
-# One entry per UDP port:
+# One entry per UDP port or MQTT topic:
 # [[receivers]]
 # name = "network-a"
 # port = 18001
 # maps = ["etc/wincrust/a.map"]
 # bind = "0.0.0.0"       # optional
 # tz_offset = "UTC"      # optional time zone of the WIN timestamps: "UTC", "JST", "+07:00"
+#
+# [[receivers]]
+# name = "network-mq"
+# maps = ["etc/wincrust/mq.map"]
+# [receivers.mq2raw]     # instead of port: WIN data published by raw2mq
+# host = "broker.example"
+# port = 1883            # optional, default 8883 with ca_file
+# topic = "win/data"     # optional
+# qos = 0                # optional: 0, 1 or 2
+# client_id = "wincrust" # optional, unique per broker: keeps QoS 1 and 2 data while wincrust is away
+# username = "user"      # optional
+# password = "secret"    # optional
+# ca_file = "etc/wincrust/ca.pem"       # optional, turns TLS on
+# cert_file = "etc/wincrust/client.pem" # optional client certificate, with key_file
+# key_file = "etc/wincrust/client.key"
 receivers = []
 
 [logging]
