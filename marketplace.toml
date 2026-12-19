@@ -1,0 +1,15 @@
+[marketplace]
+name = "wincrust"
+description = "Live WIN telemetry receiver for seedcrust"
+
+[[plugins]]
+name = "wincrust"
+archive = "dist/wincrust-0.1.0-nightly.tar.zst"
+sha256 = "f42ccfe6cee0b9ff526280f1e1657c8df9fcfc708f27e1748316894150c7c54d"
+version = "0.1.0-nightly"
+description = "Live WIN telemetry receiver (UDP and MQTT) feeding seedcrust"
+crustcomp_api = "^0.1.0"
+ipc_proto = "1.0"
+os = "linux"
+arch = "x86_64"
+dependencies = ["seedcrust"]
