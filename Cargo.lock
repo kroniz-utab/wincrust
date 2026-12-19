@@ -2144,7 +2144,7 @@ dependencies = [
 
 [[package]]
 name = "wincrust"
-version = "0.1.0"
+version = "0.1.0-dev"
 dependencies = [
  "crustcomp-sdk",
  "rumqttc",
