@@ -4,9 +4,9 @@ description = "Live WIN telemetry receiver for seedcrust"
 
 [[plugins]]
 name = "wincrust"
-archive = "dist/wincrust-0.1.0.tar.zst"
+archive = "dist/wincrust-0.1.0-dev.tar.zst"
 sha256 = "eca60d803bbd4eff9aa24d0db6391cf6a7302e9a569a8279f543eb27b40e6781"
-version = "0.1.0"
+version = "0.1.0-dev"
 description = "Live WIN telemetry receiver (UDP and MQTT) feeding seedcrust"
 crustcomp_api = "^0.1.0"
 ipc_proto = "1.0"
