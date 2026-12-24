@@ -284,13 +284,12 @@ fn future_stamped_seconds_do_not_block_normal_data() {
     let now = now_secs();
     let day = 86_400;
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-    // The second future stamp pushes the first out of the reorder window at once.
+    // The second future stamp pushes the first out of the Jitter Window at once.
     for (pkt, second) in [now + day, now + day + 10, now - 1, now]
         .into_iter()
         .enumerate()
     {
-        let datagram = win_packet(pkt as u8, second, &[(MAPPED, 0)]);
-        sock.send_to(&datagram, ("127.0.0.1", port)).unwrap();
+        send_second(&sock, port, pkt as u8, 1, second);
     }
     sleep(Duration::from_millis(300));
     let log = direct.stop();
@@ -300,10 +299,19 @@ fn future_stamped_seconds_do_not_block_normal_data() {
     // Both normal seconds are contiguous, so they share one record.
     assert_field(&totals, "records_sent", "1");
     assert_field(&totals, "future", "2");
-    assert_eq!(delivered(&reader).len(), 512);
+    let record = delivered(&reader);
+    let record = parse_record(&record).unwrap();
+    assert_eq!(
+        record.header.start_time.as_nanos(),
+        (now - 1) * 1_000_000_000
+    );
+    let DecodedSamples::I32(values) = record.decode_samples().unwrap() else {
+        panic!("unexpected sample type");
+    };
+    assert_eq!(values, [samples(1, now - 1), samples(1, now)].concat());
 }
 
-/// Each WIN second leaves as its own full-size record within `max_wait_secs`, unchanged.
+/// On a steady feed, each WIN second leaves within `max_wait_secs` in its own record, unchanged.
 #[test]
 fn max_wait_secs_sends_every_second_on_time_in_its_own_record() {
     let dir = tempfile::tempdir().unwrap();

@@ -27,7 +27,7 @@ Fields below are verified from `src/config.rs`, `src/mq2raw.rs` and `defaults.to
 | `maps` | `array of string` | required | Channel Map files for this Receiver, at least one. |
 | `bind` | `string` (IP) | all interfaces | UDP bind address. Rejected together with `mq2raw`. |
 | `tz_offset` | `string` | `"UTC"` | Time zone of the WIN timestamps: `"UTC"`, `"JST"`, `"+07:00"`, `"-0330"`. Max 18 hours. |
-| `max_wait_secs` | `integer` (0-60) | none | Send each WIN second at most this long after it arrives, zero-filling the rest of the 512-byte record. Unset, data waits about 5 to 10 seconds. Start with `1` for UDP and `0` for MQTT. A second that arrives after a newer one was sent is dropped as `late`. Data volume grows about 5x at 100 Hz and 10x at 20 Hz, so `buffer_records`, the Ringbuffer and the archive cover less time. |
+| `max_wait_secs` | `integer` (0-60) | none | Send each WIN second at most this long after it arrives, zero-filling the rest of the 512-byte record. Unset, data waits about 5 to 10 seconds. Start with `1` for UDP and `0` for MQTT. A second that arrives after a newer one was sent is dropped as `late`; `0` has no tolerance for this. Data volume grows up to about 6x on a quiet signal, less on a noisy one, so `buffer_records`, the Ringbuffer and the archive cover less time. |
 
 A Receiver must have exactly one of `port` or `mq2raw`.
 

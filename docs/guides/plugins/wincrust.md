@@ -133,7 +133,7 @@ Every Receiver logs a summary every 60 seconds and once more at shutdown. All nu
 | `dropped` | new records discarded because the buffer was full |
 | `unmapped` | data blocks whose Channel ID is not in the map |
 | `late` | data that arrived too late to be used |
-| `future` | data blocks rejected because their timestamp is more than 60 seconds ahead of the server clock. Check the sender clock, the server clock and `tz_offset` |
+| `future` | Second Blocks rejected because their timestamp is more than 60 seconds ahead of the server clock. Check the sender clock, the server clock and `tz_offset` |
 | `duplicate` | seconds or resends received more than once |
 | `errors` | packets or messages that were not readable WIN, or data that failed miniSEED packing |
 | `seedcrust` | `connected`, or `waiting` when the FIFO has no reader |

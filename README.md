@@ -105,10 +105,10 @@ maps = ["etc/wincrust/a.map"]
 max_wait_secs = 1               # 0-60
 ```
 
-Setiap detik WIN dikirim paling lambat sekian detik setelah tiba, berapa pun isinya, dan sisa record diisi nol. Nilai awal yang disarankan: `1` untuk UDP dan `0` untuk MQTT.
+Setiap detik WIN dikirim paling lambat sekian detik setelah tiba, berapa pun isinya, dan sisa record diisi nol. Jika data datang menumpuk, misalnya setelah broker tersambung lagi, beberapa detik bisa digabung dalam satu record; detik yang tidak muat dibagi ke beberapa record. Nilai awal yang disarankan: `1` untuk UDP dan `0` untuk MQTT.
 
-- Detik yang datang setelah detik yang lebih baru terkirim akan dibuang dan dihitung sebagai `late`. Jika `late` terus naik, naikkan `max_wait_secs`.
-- Volume data naik sekitar 5 kali pada 100 Hz dan 10 kali pada 20 Hz. Buffer wincrust, ring `seedcrust`, dan arsip memuat rentang waktu yang lebih pendek pada ukuran yang sama.
+- Detik yang datang setelah detik yang lebih baru terkirim akan dibuang dan dihitung sebagai `late`. Jika `late` terus naik, naikkan `max_wait_secs`. Nilai `0` tidak menoleransi urutan yang tertukar sama sekali.
+- Volume data naik hingga sekitar 6 kali saat sinyal tenang, dan lebih sedikit saat sinyal ramai. Buffer wincrust, ring `seedcrust`, dan arsip memuat rentang waktu yang lebih pendek pada ukuran yang sama.
 
 ## Menerima dari MQTT (mq2raw)
 

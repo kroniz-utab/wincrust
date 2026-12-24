@@ -40,7 +40,7 @@ pub struct ReceiverConfig {
     #[serde(default)]
     pub tz_offset: Option<String>,
     /// Longest time a WIN second waits here before it is sent, however little data it holds.
-    pub max_wait_secs: Option<u8>,
+    pub max_wait_secs: Option<i64>,
 }
 
 /// A validated Receiver, ready to hand to the ingest engine.
@@ -117,9 +117,10 @@ impl WincrustConfig {
                 ..IngestConfig::default()
             };
             if let Some(secs) = rx.max_wait_secs {
-                if secs > 60 {
-                    return Err(fail("max_wait_secs must be 0-60".into()));
-                }
+                let secs = u8::try_from(secs)
+                    .ok()
+                    .filter(|secs| *secs <= 60)
+                    .ok_or_else(|| fail("max_wait_secs must be 0-60".into()))?;
                 ingest.jitter_secs = secs.into();
                 ingest.max_flush_latency_secs = 0;
                 // Ask for a lost packet early enough for its resend to arrive within the wait.
@@ -317,12 +318,13 @@ mod tests {
         }
         let mq = "[[receivers]]\nname = 'm'\nmaps = ['0.map']\nmq2raw = { host = 'h' }\n";
         assert_eq!(waits(&format!("{mq}max_wait_secs = 0\n")), (0, 0, 0));
-        rejects(
-            &format!("{A}max_wait_secs = 61\n"),
-            &[ok],
-            "receiver 'a': max_wait_secs must be 0-60",
-        );
-        rejects(&format!("{A}max_wait_secs = -1\n"), &[ok], "max_wait_secs");
+        for bad in [61, 300, -1] {
+            rejects(
+                &format!("{A}max_wait_secs = {bad}\n"),
+                &[ok],
+                "receiver 'a': max_wait_secs must be 0-60",
+            );
+        }
     }
 
     #[test]
