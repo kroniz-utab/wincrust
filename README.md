@@ -93,6 +93,23 @@ Broker MQTT yang belum bisa dihubungi tidak menggagalkan start: wincrust terus m
 
 Tanpa `[[receivers]]`, wincrust tetap berjalan dan log memuat `idle`. Sebaliknya, konfigurasi atau map yang salah, atau port UDP yang sudah dipakai, membuat wincrust gagal start tanpa menjalankan satu Receiver pun. Alasannya ada di log.
 
+## Latensi rendah
+
+Secara default, data menunggu sekitar 5 sampai 10 detik di wincrust: untuk mengurutkan paket dan mengisi record 512 byte. Isi `max_wait_secs` di Receiver untuk membatasinya:
+
+```toml
+[[receivers]]
+name = "network-a"
+port = 18001
+maps = ["etc/wincrust/a.map"]
+max_wait_secs = 1               # 0-60
+```
+
+Setiap detik WIN dikirim paling lambat sekian detik setelah tiba, berapa pun isinya, dan sisa record diisi nol. Nilai awal yang disarankan: `1` untuk UDP dan `0` untuk MQTT.
+
+- Detik yang datang setelah detik yang lebih baru terkirim akan dibuang dan dihitung sebagai `late`. Jika `late` terus naik, naikkan `max_wait_secs`.
+- Volume data naik sekitar 5 kali pada 100 Hz dan 10 kali pada 20 Hz. Buffer wincrust, ring `seedcrust`, dan arsip memuat rentang waktu yang lebih pendek pada ukuran yang sama.
+
 ## Menerima dari MQTT (mq2raw)
 
 Jika data WIN dikirim ke broker dengan `raw2mq`, wincrust menggantikan `mq2raw`: shared memory dan paket WIN tidak diperlukan di server penerima. Isi `mq2raw` sebagai pengganti `port`; map, `tz_offset`, dan `seedcrust.toml` tetap sama.

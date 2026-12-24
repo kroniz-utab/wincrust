@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::io::Read;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,6 +12,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use common::*;
+use seedcrust_seismic::mseed::{DecodedSamples, parse_record};
 
 const MAPPED: u16 = 0x0A01;
 const UNMAPPED: u16 = 0x0B99;
@@ -61,6 +63,11 @@ struct Direct {
 impl Direct {
     /// Run wincrust with one Receiver 'a' on `port`; `top` holds extra top-level settings.
     fn start(port: u16, fifo: &Path, top: &str) -> Self {
+        Self::start_with(port, fifo, top, "")
+    }
+
+    /// Like `start`; `receiver` holds extra settings of Receiver 'a'.
+    fn start_with(port: u16, fifo: &Path, top: &str, receiver: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         std::fs::create_dir_all(root.join("etc/plugins")).unwrap();
@@ -77,7 +84,7 @@ impl Direct {
         std::fs::write(
             root.join("etc/plugins/wincrust.toml"),
             format!(
-                "fifo_path = '{}'\n{top}\n[[receivers]]\nname = 'a'\nport = {port}\nmaps = ['etc/wincrust/a.map']\n",
+                "fifo_path = '{}'\n{top}\n[[receivers]]\nname = 'a'\nport = {port}\nmaps = ['etc/wincrust/a.map']\n{receiver}\n",
                 fifo.display()
             ),
         )
@@ -278,7 +285,10 @@ fn future_stamped_seconds_do_not_block_normal_data() {
     let day = 86_400;
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
     // The second future stamp pushes the first out of the reorder window at once.
-    for (pkt, second) in [now + day, now + day + 10, now - 1, now].into_iter().enumerate() {
+    for (pkt, second) in [now + day, now + day + 10, now - 1, now]
+        .into_iter()
+        .enumerate()
+    {
         let datagram = win_packet(pkt as u8, second, &[(MAPPED, 0)]);
         sock.send_to(&datagram, ("127.0.0.1", port)).unwrap();
     }
@@ -291,6 +301,48 @@ fn future_stamped_seconds_do_not_block_normal_data() {
     assert_field(&totals, "records_sent", "1");
     assert_field(&totals, "future", "2");
     assert_eq!(delivered(&reader).len(), 512);
+}
+
+/// Each WIN second leaves as its own full-size record within `max_wait_secs`, unchanged.
+#[test]
+fn max_wait_secs_sends_every_second_on_time_in_its_own_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("wincrust.fifo");
+    mkfifo(&fifo);
+    let port = free_udp();
+    let direct = Direct::start_with(port, &fifo, "", "max_wait_secs = 1");
+    let (tx, records) = channel();
+    let path = fifo.clone();
+    std::thread::spawn(move || {
+        let mut fifo = std::fs::File::open(path).unwrap();
+        let mut record = [0u8; 512];
+        while fifo.read_exact(&mut record).is_ok() {
+            let _ = tx.send((record, Instant::now()));
+        }
+    });
+    direct.wait_log("receiver 'a': feeding seedcrust");
+
+    let start = now_secs();
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut sent = Vec::new();
+    for i in 0..4 {
+        sent.push(Instant::now());
+        send_second(&sock, port, i as u8, 1, start + i);
+        sleep(Duration::from_secs(1));
+    }
+    for (second, sent) in (start..).zip(sent) {
+        let (record, at) = records.recv_timeout(Duration::from_secs(3)).unwrap();
+        let waited = at - sent;
+        // The limit plus time for a slow test machine; the default waits would take over 5 s.
+        assert!(waited < Duration::from_millis(1800), "waited {waited:?}");
+        let record = parse_record(&record).unwrap();
+        assert_eq!(record.header.start_time.as_nanos(), second * 1_000_000_000);
+        let DecodedSamples::I32(values) = record.decode_samples().unwrap() else {
+            panic!("unexpected sample type");
+        };
+        assert_eq!(values, samples(1, second));
+    }
+    assert_field(&totals(&direct.stop(), "a"), "records_sent", "4");
 }
 
 #[test]

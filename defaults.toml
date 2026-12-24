@@ -17,6 +17,7 @@ buffer_records = 131072
 # maps = ["etc/wincrust/a.map"]
 # bind = "0.0.0.0"       # optional
 # tz_offset = "UTC"      # optional time zone of the WIN timestamps: "UTC", "JST", "+07:00"
+# max_wait_secs = 1      # optional, 0-60: send each WIN second within this time, even if the record is not full
 #
 # [[receivers]]
 # name = "network-mq"
