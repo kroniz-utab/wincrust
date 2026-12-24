@@ -194,6 +194,7 @@ async fn serve(
     {
         let addr = ingest.bind_addr;
         let channels = table.entries().len();
+        let wait = ingest.jitter_secs + ingest.max_flush_latency_secs;
         let table = ChannelTableHandle::new(table);
         let (rx, metrics, engine) = match input {
             Input::Udp(socket) => {
@@ -206,7 +207,8 @@ async fn serve(
                 log(
                     "INFO",
                     &format!(
-                        "receiver '{name}' listening on udp://{addr} with {channels} channel(s)"
+                        "receiver '{name}' listening on udp://{addr} with {channels} channel(s), \
+                         data waits up to {wait} s"
                     ),
                 );
                 handles
@@ -219,7 +221,8 @@ async fn serve(
                 log(
                     "INFO",
                     &format!(
-                        "receiver '{name}' connecting to {subscription} with {channels} channel(s)"
+                        "receiver '{name}' connecting to {subscription} with {channels} channel(s), \
+                         data waits up to {wait} s"
                     ),
                 );
                 // Not joined: it ends with the engine, and the engine ends if it panics.

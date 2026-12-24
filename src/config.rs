@@ -432,4 +432,20 @@ mod tests {
         let cfg = format!("default_network = 'IA'\n{A}");
         load(&cfg, &[include_str!("../examples/wincrust.map")]).unwrap();
     }
+
+    /// A top-level key written below `[logging]` belongs to that table and is silently ignored.
+    #[test]
+    fn guide_examples_keep_top_level_keys_out_of_logging() {
+        let guide = include_str!("../docs/guides/plugins/wincrust.md");
+        let mut checked = 0;
+        for block in guide.split("```toml\n").skip(1) {
+            let example: toml::Table = block.split("```").next().unwrap().parse().unwrap();
+            if let Some(logging) = example.get("logging") {
+                let keys: Vec<_> = logging.as_table().unwrap().keys().collect();
+                assert_eq!(keys, ["level"]);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no example has a [logging] table");
+    }
 }

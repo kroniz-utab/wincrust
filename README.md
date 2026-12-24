@@ -54,6 +54,8 @@ tz_offset = "JST"               # opsional, default "UTC"
 
 `default_network` dipakai untuk baris map yang tidak menulis network; network yang ditulis di map selalu menang. `bind` membatasi Receiver ke satu alamat, sehingga paket yang dikirim ke alamat lain pada port yang sama tidak diterima. `tz_offset` adalah zona waktu stempel WIN dari pengirim: data yang dikirim dalam JST disimpan pada waktu UTC yang benar.
 
+Batasi setiap port UDP dengan firewall agar hanya pengirim WIN yang bisa mencapainya. WIN tidak punya login: siapa pun yang mencapai port itu bisa memasukkan data palsu atau membuat data asli sebuah channel terbuang, dan alamat pengirim yang dipalsukan bisa membuat wincrust membanjiri alamat tersebut dengan permintaan kirim ulang.
+
 Channel ID harus unik di dalam satu Receiver, tetapi boleh dipakai lagi di Receiver lain. Jaringan yang Channel ID-nya bentrok harus dikirim ke port berbeda. Opsi lain ada di [defaults.toml](defaults.toml).
 
 Receiver juga bisa mengambil data dari broker MQTT (misalnya Mosquitto); lihat [Menerima dari MQTT](#menerima-dari-mqtt-mq2raw).
@@ -105,7 +107,7 @@ maps = ["etc/wincrust/a.map"]
 max_wait_secs = 1               # 0-60
 ```
 
-Setiap detik WIN dikirim paling lambat sekian detik setelah tiba, berapa pun isinya, dan sisa record diisi nol. Jika data datang menumpuk, misalnya setelah broker tersambung lagi, beberapa detik bisa digabung dalam satu record; detik yang tidak muat dibagi ke beberapa record. Nilai awal yang disarankan: `1` untuk UDP dan `0` untuk MQTT.
+Log saat start memuat `data waits up to 1 s` jika opsi ini terbaca; tanpa opsi ini angkanya 10. Setiap detik WIN dikirim paling lambat sekian detik setelah tiba, berapa pun isinya, dan sisa record diisi nol. Jika data datang menumpuk, misalnya setelah broker tersambung lagi, beberapa detik bisa digabung dalam satu record; detik yang tidak muat dibagi ke beberapa record. Nilai awal yang disarankan: `1` untuk UDP dan `0` untuk MQTT.
 
 - Detik yang datang setelah detik yang lebih baru terkirim akan dibuang dan dihitung sebagai `late`. Jika `late` terus naik, naikkan `max_wait_secs`. Nilai `0` tidak menoleransi urutan yang tertukar sama sekali.
 - Volume data naik hingga sekitar 6 kali saat sinyal tenang, dan lebih sedikit saat sinyal ramai. Buffer wincrust, ring `seedcrust`, dan arsip memuat rentang waktu yang lebih pendek pada ukuran yang sama.

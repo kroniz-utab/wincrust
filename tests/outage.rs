@@ -353,6 +353,45 @@ fn max_wait_secs_sends_every_second_on_time_in_its_own_record() {
     assert_field(&totals(&direct.stop(), "a"), "records_sent", "4");
 }
 
+/// A lost packet is asked for at once, so its resend still arrives within `max_wait_secs`.
+#[test]
+fn max_wait_secs_still_recovers_a_lost_packet() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("wincrust.fifo");
+    mkfifo(&fifo);
+    let port = free_udp();
+    let direct = Direct::start_with(port, &fifo, "", "max_wait_secs = 1");
+    let reader = spawn_reader(&fifo);
+    direct.wait_log("receiver 'a': feeding seedcrust");
+    direct.wait_log("data waits up to 1 s");
+
+    let start = now_secs() - 3;
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    send_second(&sock, port, 0, 1, start);
+    // Packet 1 is lost.
+    send_second(&sock, port, 2, 1, start + 2);
+    let mut request = [0u8; 8];
+    let len = sock.recv(&mut request).expect("no resend request");
+    assert_eq!(request[..len], [1]);
+    // The resend carries a new packet number and the original one.
+    let block = common::second_block(1, start + 1, win2sl_codec::TzOffset::UTC);
+    let resend = win2sl_codec::udp::encode_unmerged_udp(3, 1, &block);
+    sock.send_to(&resend, ("127.0.0.1", port)).unwrap();
+    sleep(Duration::from_millis(300));
+    assert_field(&totals(&direct.stop(), "a"), "late", "0");
+
+    let mut values = Vec::new();
+    for record in delivered(&reader).chunks(512) {
+        let DecodedSamples::I32(v) = parse_record(record).unwrap().decode_samples().unwrap() else {
+            panic!("unexpected sample type");
+        };
+        values.extend(v);
+    }
+    let want: Vec<i32> = (start..start + 3).flat_map(|s| samples(1, s)).collect();
+    assert_eq!(values, want);
+}
+
 #[test]
 fn small_buffer_without_reader_still_reads_udp_drops_and_later_delivers() {
     let dir = tempfile::tempdir().unwrap();
