@@ -43,7 +43,14 @@ fn publish(tcp: &mut TcpStream, topic: &str, payload: &[u8]) {
 
 /// Accept wincrust's next connection and its subscription to `topic`.
 fn accept_subscriber(broker: &TcpListener, topic: &str) -> TcpStream {
-    let (mut tcp, _) = broker.accept().unwrap();
+    // Port scanners on a developer machine may connect first; only MQTT starts with 0x10.
+    let mut tcp = loop {
+        let (tcp, _) = broker.accept().unwrap();
+        let mut first = [0u8];
+        if tcp.peek(&mut first).is_ok_and(|n| n == 1) && first == [0x10] {
+            break tcp;
+        }
+    };
     assert_eq!(read_packet(&mut tcp).0, 0x10, "expected CONNECT");
     tcp.write_all(&[0x20, 2, 0, 0]).unwrap();
     let (kind, body) = read_packet(&mut tcp);
