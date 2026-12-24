@@ -138,6 +138,7 @@ Log memuat ringkasan tiap Receiver setiap 60 detik dan sekali lagi saat berhenti
 | `dropped` | Record baru yang terbuang karena buffer penuh |
 | `unmapped` | Blok data dari Channel ID yang tidak ada di map |
 | `late` | Data yang datang terlalu terlambat untuk dipakai |
+| `future` | Data yang dibuang karena stempel waktunya lebih dari 60 detik di depan jam server. Periksa jam pengirim, jam server, dan `tz_offset` |
 | `duplicate` | Data yang diterima lebih dari sekali |
 | `errors` | Paket atau pesan yang tidak bisa dibaca sebagai WIN, atau data yang gagal dikemas menjadi miniSEED |
 | `seedcrust` | `connected`, atau `waiting` jika FIFO belum ada pembacanya |

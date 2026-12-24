@@ -106,6 +106,8 @@ impl WincrustConfig {
             let ingest = IngestConfig {
                 bind_addr: SocketAddr::new(rx.bind.unwrap_or(Ipv4Addr::UNSPECIFIED.into()), port),
                 tz_offset,
+                // A second stamped far ahead would make the engine drop all normal data as late.
+                ts_future_limit_secs: Some(60),
                 mapping_options: ChannelMappingOptions {
                     default_network: default_network.to_string(),
                     ..ChannelMappingOptions::default()

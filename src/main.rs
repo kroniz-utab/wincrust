@@ -79,11 +79,12 @@ impl Running {
             if connected { "INFO" } else { "WARN" },
             &format!(
                 "receiver '{}' totals: packets={} records_sent={written} buffered={buffered} \
-                 dropped={dropped} unmapped={} late={} duplicate={} errors={} seedcrust={}",
+                 dropped={dropped} unmapped={} late={} future={} duplicate={} errors={} seedcrust={}",
                 self.name,
                 m.packets_received,
                 m.unmapped_channels,
                 m.late_drops,
+                m.ts_window_drops,
                 m.duplicate_seconds + m.duplicate_resends,
                 m.decode_errors,
                 if connected { "connected" } else { "waiting" },

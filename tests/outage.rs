@@ -265,6 +265,35 @@ fn summary_counts_a_known_mix_exactly_and_is_logged_at_shutdown() {
 }
 
 #[test]
+fn future_stamped_seconds_do_not_block_normal_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("wincrust.fifo");
+    mkfifo(&fifo);
+    let port = free_udp();
+    let direct = Direct::start(port, &fifo, "");
+    let reader = spawn_reader(&fifo);
+    direct.wait_log("receiver 'a': feeding seedcrust");
+
+    let now = now_secs();
+    let day = 86_400;
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    // The second future stamp pushes the first out of the reorder window at once.
+    for (pkt, second) in [now + day, now + day + 10, now - 1, now].into_iter().enumerate() {
+        let datagram = win_packet(pkt as u8, second, &[(MAPPED, 0)]);
+        sock.send_to(&datagram, ("127.0.0.1", port)).unwrap();
+    }
+    sleep(Duration::from_millis(300));
+    let log = direct.stop();
+
+    let totals = totals(&log, "a");
+    assert_field(&totals, "late", "0");
+    // Both normal seconds are contiguous, so they share one record.
+    assert_field(&totals, "records_sent", "1");
+    assert_field(&totals, "future", "2");
+    assert_eq!(delivered(&reader).len(), 512);
+}
+
+#[test]
 fn small_buffer_without_reader_still_reads_udp_drops_and_later_delivers() {
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("wincrust.fifo");
