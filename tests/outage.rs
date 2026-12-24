@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::io::Read;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,6 +12,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use common::*;
+use seedcrust_seismic::mseed::{DecodedSamples, parse_record};
 
 const MAPPED: u16 = 0x0A01;
 const UNMAPPED: u16 = 0x0B99;
@@ -61,6 +63,11 @@ struct Direct {
 impl Direct {
     /// Run wincrust with one Receiver 'a' on `port`; `top` holds extra top-level settings.
     fn start(port: u16, fifo: &Path, top: &str) -> Self {
+        Self::start_with(port, fifo, top, "")
+    }
+
+    /// Like `start`; `receiver` holds extra settings of Receiver 'a'.
+    fn start_with(port: u16, fifo: &Path, top: &str, receiver: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         std::fs::create_dir_all(root.join("etc/plugins")).unwrap();
@@ -77,7 +84,7 @@ impl Direct {
         std::fs::write(
             root.join("etc/plugins/wincrust.toml"),
             format!(
-                "fifo_path = '{}'\n{top}\n[[receivers]]\nname = 'a'\nport = {port}\nmaps = ['etc/wincrust/a.map']\n",
+                "fifo_path = '{}'\n{top}\n[[receivers]]\nname = 'a'\nport = {port}\nmaps = ['etc/wincrust/a.map']\n{receiver}\n",
                 fifo.display()
             ),
         )
@@ -262,6 +269,127 @@ fn summary_counts_a_known_mix_exactly_and_is_logged_at_shutdown() {
     assert_field(&totals, "duplicate", "1");
     assert_field(&totals, "errors", "1");
     assert_field(&totals, "seedcrust", "connected");
+}
+
+#[test]
+fn future_stamped_seconds_do_not_block_normal_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("wincrust.fifo");
+    mkfifo(&fifo);
+    let port = free_udp();
+    let direct = Direct::start(port, &fifo, "");
+    let reader = spawn_reader(&fifo);
+    direct.wait_log("receiver 'a': feeding seedcrust");
+
+    let now = now_secs();
+    let day = 86_400;
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    // The second future stamp pushes the first out of the Jitter Window at once.
+    for (pkt, second) in [now + day, now + day + 10, now - 1, now]
+        .into_iter()
+        .enumerate()
+    {
+        send_second(&sock, port, pkt as u8, 1, second);
+    }
+    sleep(Duration::from_millis(300));
+    let log = direct.stop();
+
+    let totals = totals(&log, "a");
+    assert_field(&totals, "late", "0");
+    // Both normal seconds are contiguous, so they share one record.
+    assert_field(&totals, "records_sent", "1");
+    assert_field(&totals, "future", "2");
+    let record = delivered(&reader);
+    let record = parse_record(&record).unwrap();
+    assert_eq!(
+        record.header.start_time.as_nanos(),
+        (now - 1) * 1_000_000_000
+    );
+    let DecodedSamples::I32(values) = record.decode_samples().unwrap() else {
+        panic!("unexpected sample type");
+    };
+    assert_eq!(values, [samples(1, now - 1), samples(1, now)].concat());
+}
+
+/// On a steady feed, each WIN second leaves within `max_wait_secs` in its own record, unchanged.
+#[test]
+fn max_wait_secs_sends_every_second_on_time_in_its_own_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("wincrust.fifo");
+    mkfifo(&fifo);
+    let port = free_udp();
+    let direct = Direct::start_with(port, &fifo, "", "max_wait_secs = 1");
+    let (tx, records) = channel();
+    let path = fifo.clone();
+    std::thread::spawn(move || {
+        let mut fifo = std::fs::File::open(path).unwrap();
+        let mut record = [0u8; 512];
+        while fifo.read_exact(&mut record).is_ok() {
+            let _ = tx.send((record, Instant::now()));
+        }
+    });
+    direct.wait_log("receiver 'a': feeding seedcrust");
+
+    let start = now_secs();
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut sent = Vec::new();
+    for i in 0..4 {
+        sent.push(Instant::now());
+        send_second(&sock, port, i as u8, 1, start + i);
+        sleep(Duration::from_secs(1));
+    }
+    for (second, sent) in (start..).zip(sent) {
+        let (record, at) = records.recv_timeout(Duration::from_secs(3)).unwrap();
+        let waited = at - sent;
+        // The limit plus time for a slow test machine; the default waits would take over 5 s.
+        assert!(waited < Duration::from_millis(1800), "waited {waited:?}");
+        let record = parse_record(&record).unwrap();
+        assert_eq!(record.header.start_time.as_nanos(), second * 1_000_000_000);
+        let DecodedSamples::I32(values) = record.decode_samples().unwrap() else {
+            panic!("unexpected sample type");
+        };
+        assert_eq!(values, samples(1, second));
+    }
+    assert_field(&totals(&direct.stop(), "a"), "records_sent", "4");
+}
+
+/// A lost packet is asked for at once, so its resend still arrives within `max_wait_secs`.
+#[test]
+fn max_wait_secs_still_recovers_a_lost_packet() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("wincrust.fifo");
+    mkfifo(&fifo);
+    let port = free_udp();
+    let direct = Direct::start_with(port, &fifo, "", "max_wait_secs = 1");
+    let reader = spawn_reader(&fifo);
+    direct.wait_log("receiver 'a': feeding seedcrust");
+    direct.wait_log("data waits up to 1 s");
+
+    let start = now_secs() - 3;
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    send_second(&sock, port, 0, 1, start);
+    // Packet 1 is lost.
+    send_second(&sock, port, 2, 1, start + 2);
+    let mut request = [0u8; 8];
+    let len = sock.recv(&mut request).expect("no resend request");
+    assert_eq!(request[..len], [1]);
+    // The resend carries a new packet number and the original one.
+    let block = common::second_block(1, start + 1, win2sl_codec::TzOffset::UTC);
+    let resend = win2sl_codec::udp::encode_unmerged_udp(3, 1, &block);
+    sock.send_to(&resend, ("127.0.0.1", port)).unwrap();
+    sleep(Duration::from_millis(300));
+    assert_field(&totals(&direct.stop(), "a"), "late", "0");
+
+    let mut values = Vec::new();
+    for record in delivered(&reader).chunks(512) {
+        let DecodedSamples::I32(v) = parse_record(record).unwrap().decode_samples().unwrap() else {
+            panic!("unexpected sample type");
+        };
+        values.extend(v);
+    }
+    let want: Vec<i32> = (start..start + 3).flat_map(|s| samples(1, s)).collect();
+    assert_eq!(values, want);
 }
 
 #[test]

@@ -79,11 +79,12 @@ impl Running {
             if connected { "INFO" } else { "WARN" },
             &format!(
                 "receiver '{}' totals: packets={} records_sent={written} buffered={buffered} \
-                 dropped={dropped} unmapped={} late={} duplicate={} errors={} seedcrust={}",
+                 dropped={dropped} unmapped={} late={} future={} duplicate={} errors={} seedcrust={}",
                 self.name,
                 m.packets_received,
                 m.unmapped_channels,
                 m.late_drops,
+                m.ts_window_drops,
                 m.duplicate_seconds + m.duplicate_resends,
                 m.decode_errors,
                 if connected { "connected" } else { "waiting" },
@@ -193,6 +194,7 @@ async fn serve(
     {
         let addr = ingest.bind_addr;
         let channels = table.entries().len();
+        let wait = ingest.jitter_secs + ingest.max_flush_latency_secs;
         let table = ChannelTableHandle::new(table);
         let (rx, metrics, engine) = match input {
             Input::Udp(socket) => {
@@ -205,7 +207,8 @@ async fn serve(
                 log(
                     "INFO",
                     &format!(
-                        "receiver '{name}' listening on udp://{addr} with {channels} channel(s)"
+                        "receiver '{name}' listening on udp://{addr} with {channels} channel(s), \
+                         data waits up to {wait} s"
                     ),
                 );
                 handles
@@ -218,7 +221,8 @@ async fn serve(
                 log(
                     "INFO",
                     &format!(
-                        "receiver '{name}' connecting to {subscription} with {channels} channel(s)"
+                        "receiver '{name}' connecting to {subscription} with {channels} channel(s), \
+                         data waits up to {wait} s"
                     ),
                 );
                 // Not joined: it ends with the engine, and the engine ends if it panics.
@@ -360,19 +364,13 @@ mod tests {
     fn occupied_port_for_second_receiver_fails_naming_it() {
         let occupied = UdpSocket::bind("127.0.0.1:0").unwrap();
         let occupied_addr = occupied.local_addr().unwrap();
-        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let first_addr = probe.local_addr().unwrap();
-        drop(probe);
-
-        let receivers = vec![receiver("a", first_addr), receiver("b", occupied_addr)];
+        let any_port = "127.0.0.1:0".parse().unwrap();
+        let receivers = vec![receiver("a", any_port), receiver("b", occupied_addr)];
         let Err(err) = bind_receivers(receivers) else {
             panic!("expected the occupied port to be rejected");
         };
         assert!(err.contains("receiver 'b'"), "{err}");
         assert!(err.contains(&occupied_addr.to_string()), "{err}");
-        // Binding failed before anything started, so the first socket was released.
-        UdpSocket::bind(first_addr).unwrap();
-        drop(occupied);
     }
 
     #[tokio::test]

@@ -39,6 +39,8 @@ pub struct ReceiverConfig {
     pub bind: Option<IpAddr>,
     #[serde(default)]
     pub tz_offset: Option<String>,
+    /// Longest time a WIN second waits here before it is sent, however little data it holds.
+    pub max_wait_secs: Option<i64>,
 }
 
 /// A validated Receiver, ready to hand to the ingest engine.
@@ -103,15 +105,27 @@ impl WincrustConfig {
                     .map_err(|e| fail(format!("tz_offset: {e}")))?,
                 None => TzOffset::UTC,
             };
-            let ingest = IngestConfig {
+            let mut ingest = IngestConfig {
                 bind_addr: SocketAddr::new(rx.bind.unwrap_or(Ipv4Addr::UNSPECIFIED.into()), port),
                 tz_offset,
+                // A second stamped far ahead would make the engine drop all normal data as late.
+                ts_future_limit_secs: Some(60),
                 mapping_options: ChannelMappingOptions {
                     default_network: default_network.to_string(),
                     ..ChannelMappingOptions::default()
                 },
                 ..IngestConfig::default()
             };
+            if let Some(secs) = rx.max_wait_secs {
+                let secs = u8::try_from(secs)
+                    .ok()
+                    .filter(|secs| *secs <= 60)
+                    .ok_or_else(|| fail("max_wait_secs must be 0-60".into()))?;
+                ingest.jitter_secs = secs.into();
+                ingest.max_flush_latency_secs = 0;
+                // Ask for a lost packet early enough for its resend to arrive within the wait.
+                ingest.resend_delay_secs = secs.saturating_sub(1).min(1);
+            }
             ingest.validate().map_err(|e| fail(e.to_string()))?;
 
             let mut ids: HashMap<u16, PathBuf> = HashMap::new();
@@ -286,6 +300,34 @@ mod tests {
     }
 
     #[test]
+    fn max_wait_secs_sets_the_engine_waits() {
+        let ok = "0A01 IA.AAA BHZ";
+        let waits = |cfg: &str| {
+            let rx = load(cfg, &[ok]).unwrap();
+            let i = &rx[0].ingest;
+            (i.jitter_secs, i.max_flush_latency_secs, i.resend_delay_secs)
+        };
+        assert_eq!(waits(A), (5, 5, 1));
+        for (secs, want) in [
+            (0, (0, 0, 0)),
+            (1, (1, 0, 0)),
+            (2, (2, 0, 1)),
+            (60, (60, 0, 1)),
+        ] {
+            assert_eq!(waits(&format!("{A}max_wait_secs = {secs}\n")), want);
+        }
+        let mq = "[[receivers]]\nname = 'm'\nmaps = ['0.map']\nmq2raw = { host = 'h' }\n";
+        assert_eq!(waits(&format!("{mq}max_wait_secs = 0\n")), (0, 0, 0));
+        for bad in [61, 300, -1] {
+            rejects(
+                &format!("{A}max_wait_secs = {bad}\n"),
+                &[ok],
+                "receiver 'a': max_wait_secs must be 0-60",
+            );
+        }
+    }
+
+    #[test]
     fn mq2raw_receivers_are_validated() {
         let ok = "0A01 IA.AAA BHZ";
         let base = "[[receivers]]\nname = 'm'\nmaps = ['0.map']\n";
@@ -389,5 +431,21 @@ mod tests {
         );
         let cfg = format!("default_network = 'IA'\n{A}");
         load(&cfg, &[include_str!("../examples/wincrust.map")]).unwrap();
+    }
+
+    /// A top-level key written below `[logging]` belongs to that table and is silently ignored.
+    #[test]
+    fn guide_examples_keep_top_level_keys_out_of_logging() {
+        let guide = include_str!("../docs/guides/plugins/wincrust.md");
+        let mut checked = 0;
+        for block in guide.split("```toml\n").skip(1) {
+            let example: toml::Table = block.split("```").next().unwrap().parse().unwrap();
+            if let Some(logging) = example.get("logging") {
+                let keys: Vec<_> = logging.as_table().unwrap().keys().collect();
+                assert_eq!(keys, ["level"]);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no example has a [logging] table");
     }
 }

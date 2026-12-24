@@ -12,7 +12,7 @@ unsafe_code = "forbid"
 [dependencies]
 crustcomp-sdk = "0.1.1"
 win2sl-codec = "0.1.0"
-win2sl-ingest = "0.1.0"
+win2sl-ingest = "0.1.1"
 rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
 serde = { version = "1", features = ["derive"] }
 socket2 = "0.6"

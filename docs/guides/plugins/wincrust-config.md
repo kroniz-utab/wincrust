@@ -27,6 +27,7 @@ Fields below are verified from `src/config.rs`, `src/mq2raw.rs` and `defaults.to
 | `maps` | `array of string` | required | Channel Map files for this Receiver, at least one. |
 | `bind` | `string` (IP) | all interfaces | UDP bind address. Rejected together with `mq2raw`. |
 | `tz_offset` | `string` | `"UTC"` | Time zone of the WIN timestamps: `"UTC"`, `"JST"`, `"+07:00"`, `"-0330"`. Max 18 hours. |
+| `max_wait_secs` | `integer` (0-60) | none | Send each WIN second at most this long after it arrives, zero-filling the rest of the 512-byte record. Unset, data waits about 5 to 10 seconds. Start with `1` for UDP and `0` for MQTT. A second that arrives after a newer one was sent is dropped as `late`; `0` has no tolerance for this. Data volume grows up to about 6x on a quiet signal, less on a noisy one, so `buffer_records`, the Ringbuffer and the archive cover less time. |
 
 A Receiver must have exactly one of `port` or `mq2raw`.
 
@@ -88,6 +89,7 @@ The whole configuration is rejected, and `wincrust` does not start, when any of 
 - `bind applies to port, not to mq2raw`.
 - `port must be 1-65535`, `port N is already used by receiver 'x'`.
 - `name is used by more than one receiver`, or an empty name.
+- `max_wait_secs must be 0-60`.
 - `maps must list at least one file`.
 - `tz_offset: ...` for an unknown zone.
 - Map errors: missing file, `not a regular file`, `map has no channels`, a bad Channel ID, `duplicate`, `no network in the map and default_network is not set`, an invalid code, or `stream ... is already mapped`.

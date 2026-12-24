@@ -37,6 +37,7 @@ tz_offset = "JST"      # optional, default "UTC"
 - `name` must be unique and non-empty. It appears in every log line for that Receiver.
 - `port` must be `1-65535` and unique across Receivers. Each socket is bound with exclusive semantics (no `SO_REUSEADDR`), so a port already held by another process rejects the whole configuration before any Receiver starts.
 - `bind` restricts the UDP socket to one address. It applies to `port` only.
+- Let only the WIN senders reach `port`, with a firewall. WIN has no login: any host that reaches the port can inject false data or make a channel drop its real data.
 - `maps` must list at least one file.
 - `tz_offset` is the time zone of the WIN timestamps the sender writes: `"UTC"`, `"JST"`, or an offset such as `"+07:00"`, `"-0330"`. Data sent in JST is stored at the correct UTC time.
 
@@ -133,6 +134,7 @@ Every Receiver logs a summary every 60 seconds and once more at shutdown. All nu
 | `dropped` | new records discarded because the buffer was full |
 | `unmapped` | data blocks whose Channel ID is not in the map |
 | `late` | data that arrived too late to be used |
+| `future` | Second Blocks rejected because their timestamp is more than 60 seconds ahead of the server clock. Check the sender clock, the server clock and `tz_offset` |
 | `duplicate` | seconds or resends received more than once |
 | `errors` | packets or messages that were not readable WIN, or data that failed miniSEED packing |
 | `seedcrust` | `connected`, or `waiting` when the FIFO has no reader |
@@ -228,11 +230,12 @@ crustcomp plugin install wincrust@wincrust
 2. Write the `mq2raw` table:
 
    ```toml
-   [logging]
-   level = "info"
-
+   # Top-level keys go above the first [table].
    buffer_records = 262144
    fifo_path = "var/run/wincrust.fifo"
+
+   [logging]
+   level = "info"
 
    [[receivers]]
    name = "network-mq"
@@ -268,11 +271,11 @@ crustcomp plugin install wincrust@wincrust
 ### Verification Checklist
 
 1. Confirm the plugin status: `crustcomp status` shows `wincrust running`.
-2. Watch the log for `receiver 'a' listening on udp://...` (UDP) or `subscribed to mqtts://...` (MQTT).
+2. Watch the log for `receiver 'a' listening on udp://...` (UDP) or `subscribed to mqtts://...` (MQTT). For both, the start line ends with `data waits up to N s`: `N` is `max_wait_secs`, or 10 when unset.
 3. Check that `seedcrust` is reading the FIFO: the summary line must show `seedcrust=connected`, not `waiting`.
 4. Send a test WIN packet to the UDP port or publish one with `raw2mq`, then read it back through SeedLink:
 
    ```bash
    printf 'HELLO\r\nSTATION IA_JAGI\r\nSELECT 00BHZ\r\nDATA\r\n' | nc 127.0.0.1 18000
    ```
-5. After 60 seconds, read the summary line: `packets` should grow, and `errors`, `unmapped`, `late` and `duplicate` should stay at 0 for a clean feed.
+5. After 60 seconds, read the summary line: `packets` should grow, and `errors`, `unmapped`, `late`, `future` and `duplicate` should stay at 0 for a clean feed.
