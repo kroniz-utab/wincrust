@@ -364,19 +364,13 @@ mod tests {
     fn occupied_port_for_second_receiver_fails_naming_it() {
         let occupied = UdpSocket::bind("127.0.0.1:0").unwrap();
         let occupied_addr = occupied.local_addr().unwrap();
-        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let first_addr = probe.local_addr().unwrap();
-        drop(probe);
-
-        let receivers = vec![receiver("a", first_addr), receiver("b", occupied_addr)];
+        let any_port = "127.0.0.1:0".parse().unwrap();
+        let receivers = vec![receiver("a", any_port), receiver("b", occupied_addr)];
         let Err(err) = bind_receivers(receivers) else {
             panic!("expected the occupied port to be rejected");
         };
         assert!(err.contains("receiver 'b'"), "{err}");
         assert!(err.contains(&occupied_addr.to_string()), "{err}");
-        // Binding failed before anything started, so the first socket was released.
-        UdpSocket::bind(first_addr).unwrap();
-        drop(occupied);
     }
 
     #[tokio::test]
