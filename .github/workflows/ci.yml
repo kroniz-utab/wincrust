@@ -1,4 +1,4 @@
-# The tests that need the crustcomp and seedcrust binaries run locally only (see README).
+# config, e2e, mq2raw and the two skipped tests need crustcomp and seedcrust binaries: run them locally.
 name: ci
 
 on:

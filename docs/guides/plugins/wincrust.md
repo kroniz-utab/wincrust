@@ -271,7 +271,7 @@ crustcomp plugin install wincrust@wincrust
 ### Verification Checklist
 
 1. Confirm the plugin status: `crustcomp status` shows `wincrust running`.
-2. Watch the log for `receiver 'a' listening on udp://... data waits up to N s` (UDP; `N` is `max_wait_secs`, or 10 when unset) or `subscribed to mqtts://...` (MQTT).
+2. Watch the log for `receiver 'a' listening on udp://...` (UDP) or `subscribed to mqtts://...` (MQTT). For both, the start line ends with `data waits up to N s`: `N` is `max_wait_secs`, or 10 when unset.
 3. Check that `seedcrust` is reading the FIFO: the summary line must show `seedcrust=connected`, not `waiting`.
 4. Send a test WIN packet to the UDP port or publish one with `raw2mq`, then read it back through SeedLink:
 
