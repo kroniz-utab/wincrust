@@ -54,7 +54,7 @@ tz_offset = "JST"               # opsional, default "UTC"
 
 `default_network` dipakai untuk baris map yang tidak menulis network; network yang ditulis di map selalu menang. `bind` membatasi Receiver ke satu alamat, sehingga paket yang dikirim ke alamat lain pada port yang sama tidak diterima. `tz_offset` adalah zona waktu stempel WIN dari pengirim: data yang dikirim dalam JST disimpan pada waktu UTC yang benar.
 
-Batasi setiap port UDP dengan firewall agar hanya pengirim WIN yang bisa mencapainya. WIN tidak punya login: siapa pun yang mencapai port itu bisa memasukkan data palsu atau membuat data asli sebuah channel terbuang, dan alamat pengirim yang dipalsukan bisa membuat wincrust membanjiri alamat tersebut dengan permintaan kirim ulang.
+Batasi setiap port UDP dengan firewall agar hanya pengirim WIN yang bisa mencapainya. WIN tidak punya login: siapa pun yang mencapai port itu bisa memasukkan data palsu atau membuat data asli sebuah channel terbuang.
 
 Channel ID harus unik di dalam satu Receiver, tetapi boleh dipakai lagi di Receiver lain. Jaringan yang Channel ID-nya bentrok harus dikirim ke port berbeda. Opsi lain ada di [defaults.toml](defaults.toml).
 

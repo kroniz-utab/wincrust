@@ -2130,9 +2130,9 @@ dependencies = [
 
 [[package]]
 name = "win2sl-ingest"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b78d3801a05b284476b511edfe31530d9fbdac1c32eeeafa0c34f5e0933dfc7"
+checksum = "8ac32755f6bfe7e12133186334b7ae5789112dee6df90bd99c6f1408a7079f30"
 dependencies = [
  "crust-mseed",
  "socket2",

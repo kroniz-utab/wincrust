@@ -37,7 +37,7 @@ tz_offset = "JST"      # optional, default "UTC"
 - `name` must be unique and non-empty. It appears in every log line for that Receiver.
 - `port` must be `1-65535` and unique across Receivers. Each socket is bound with exclusive semantics (no `SO_REUSEADDR`), so a port already held by another process rejects the whole configuration before any Receiver starts.
 - `bind` restricts the UDP socket to one address. It applies to `port` only.
-- Let only the WIN senders reach `port`, with a firewall. WIN has no login: any host that reaches the port can inject false data or make a channel drop its real data, and a forged sender address turns resend requests into a flood against that address.
+- Let only the WIN senders reach `port`, with a firewall. WIN has no login: any host that reaches the port can inject false data or make a channel drop its real data.
 - `maps` must list at least one file.
 - `tz_offset` is the time zone of the WIN timestamps the sender writes: `"UTC"`, `"JST"`, or an offset such as `"+07:00"`, `"-0330"`. Data sent in JST is stored at the correct UTC time.
 
