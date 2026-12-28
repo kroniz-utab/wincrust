@@ -14,7 +14,8 @@ pub struct WincrustConfig {
     pub default_network: String,
     pub fifo_path: PathBuf,
     pub buffer_records: u32,
-    pub receivers: Vec<ReceiverConfig>,
+    /// Deserialized one by one, so that an error can name its Receiver.
+    pub receivers: Vec<toml::Value>,
 }
 
 impl Default for WincrustConfig {
@@ -62,27 +63,43 @@ impl WincrustConfig {
             ));
         }
 
-        let mut names = HashSet::new();
-        let mut ports: HashMap<u16, &str> = HashMap::new();
+        let mut names: HashSet<String> = HashSet::new();
+        let mut ports: HashMap<u16, String> = HashMap::new();
         let mut streams: HashMap<String, String> = HashMap::new();
         let mut out = Vec::with_capacity(self.receivers.len());
         // tokio panics on a zero-capacity channel, so reject it before any Receiver starts.
         if self.buffer_records == 0 {
             return Err("buffer_records must be at least 1".into());
         }
-        for rx in &self.receivers {
+        for (i, value) in self.receivers.iter().enumerate() {
+            let label = value
+                .get("name")
+                .and_then(toml::Value::as_str)
+                .filter(|name| !name.trim().is_empty());
+            let who = label.map_or_else(
+                || format!("receiver #{}", i + 1),
+                |name| format!("receiver '{name}'"),
+            );
+            // serde would quote a wrongly typed value, and this one may be a URL with a password.
+            if value.get("mq2raw").is_some_and(|v| !v.is_table()) {
+                return Err(format!("{who}: mq2raw must be a table"));
+            }
+            let rx: ReceiverConfig = value
+                .clone()
+                .try_into()
+                .map_err(|e: toml::de::Error| format!("{who}: {}", e.to_string().trim_end()))?;
             let name = rx.name.as_str();
             if name.trim().is_empty() {
-                return Err("a receiver has an empty name".into());
+                return Err(format!("{who}: name must not be empty"));
             }
             let fail = |msg: String| format!("receiver '{name}': {msg}");
-            if !names.insert(name) {
+            if !names.insert(name.to_string()) {
                 return Err(fail("name is used by more than one receiver".into()));
             }
             let (port, mq2raw) = match (rx.port, &rx.mq2raw) {
                 (Some(0), None) => return Err(fail("port must be 1-65535".into())),
                 (Some(port), None) => {
-                    if let Some(other) = ports.insert(port, name) {
+                    if let Some(other) = ports.insert(port, name.to_string()) {
                         return Err(fail(format!(
                             "port {port} is already used by receiver '{other}'"
                         )));
@@ -274,6 +291,11 @@ mod tests {
         rejects(A, &["0A01 AAA BHZ"], "default_network is not set");
         rejects(A, &["0A01 IA.TOOLONG BHZ"], "station 'TOOLONG'");
         rejects(A, &["0A01 IA.AAA BHZ\n0A01 IA.AAA BHN"], "0A01: duplicate");
+        rejects(
+            &A.replace("['0.map']", "['0.map', '1.map']"),
+            &[ok, "0A01 IA.BBB BHZ"],
+            "1.map: Channel ID 0A01: duplicate",
+        );
         rejects(A, &["0A01 IA.AAA BHZ\n0A02 IA.AAA BHZ"], "already mapped");
         rejects(&both, &[ok, ok], "already mapped by receiver 'a'");
         let same_port = both.replace("port = 2", "port = 1");
@@ -297,6 +319,43 @@ mod tests {
             &[ok],
             "default_network",
         );
+    }
+
+    #[test]
+    fn type_errors_and_unknown_keys_name_the_receiver() {
+        for extra in [
+            "port = 70000",
+            "prot = 3",
+            "bind = 'foo'",
+            "max_wait_secs = 1.5",
+        ] {
+            let cfg = A.replace("port = 1\n", "") + extra;
+            rejects(&cfg, &[], "receiver 'a': ");
+        }
+        let second = |entry: &str| format!("{A}[[receivers]]\n{entry}\n");
+        let ok = "0A01 IA.AAA BHZ";
+        rejects(&second("port = 2"), &[ok], "receiver #2: ");
+        rejects(&second("name = 5"), &[ok], "receiver #2: ");
+        rejects(&second("name = ' '\nprot = 3"), &[ok], "receiver #2: ");
+        rejects("receivers = [1]", &[], "receiver #1: ");
+    }
+
+    #[test]
+    fn a_password_is_never_echoed() {
+        let with = |mq2raw: &str| {
+            format!("[[receivers]]\nname = 'm'\nmaps = ['0.map']\nmq2raw = {mq2raw}\n")
+        };
+        for mq2raw in [
+            "{ host = 'h', username = 'u', password = 8675309 }",
+            "{ host = 'h', username = 'u', password = 8675.309 }",
+            "{ host = 'h', username = 'u', password = [8675309] }",
+            "{ host = 'h', username = 'u', password = { x = 8675309 } }",
+            "'mqtt://u:8675309@h'",
+        ] {
+            let err = load(&with(mq2raw), &[]).err().expect("config was accepted");
+            assert!(err.contains("receiver 'm': "), "{err}");
+            assert!(!err.contains("8675"), "{err}");
+        }
     }
 
     #[test]
@@ -327,19 +386,98 @@ mod tests {
         }
     }
 
+    /// A throwaway self-signed certificate `<name>.pem` and its key `<name>.key` in `dir`.
+    fn openssl_pair(dir: &Path, name: &str) {
+        let out = std::process::Command::new("openssl")
+            .current_dir(dir)
+            .args(["req", "-x509", "-nodes", "-days", "1", "-subj", "/CN=test"])
+            .args(["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"])
+            .args([
+                "-keyout",
+                &format!("{name}.key"),
+                "-out",
+                &format!("{name}.pem"),
+            ])
+            .output()
+            .expect("openssl CLI");
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
+    fn mq2raw_tls_files_are_parsed_at_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        std::fs::write(path("0.map"), "0A01 IA.AAA BHZ").unwrap();
+        openssl_pair(dir.path(), "ca");
+        openssl_pair(dir.path(), "client");
+        let ec = std::process::Command::new("openssl")
+            .current_dir(dir.path())
+            .args(["ec", "-in", "client.key", "-out", "sec1.key"])
+            .output()
+            .unwrap();
+        assert!(ec.status.success(), "{ec:?}");
+        let junk = "-----BEGIN CERTIFICATE-----\nc2VjcmV0\n-----END CERTIFICATE-----\n";
+        let ca = std::fs::read_to_string(path("ca.pem")).unwrap();
+        std::fs::write(path("bundle.pem"), format!("{junk}{ca}")).unwrap();
+        std::fs::write(path("junk.pem"), junk).unwrap();
+        std::fs::write(path("garbage.pem"), "secret garbage").unwrap();
+
+        let load = |tls: &str| {
+            toml::from_str::<WincrustConfig>(&format!(
+                "[[receivers]]\nname = 'm'\nmaps = ['0.map']\nmq2raw = {{ host = 'h', {tls} }}\n"
+            ))
+            .unwrap()
+            .load_receivers(dir.path())
+        };
+        let client = |cert: &str, key: &str| {
+            format!("ca_file = 'ca.pem', cert_file = '{cert}', key_file = '{key}'")
+        };
+        for good in [
+            "ca_file = 'ca.pem'".to_string(),
+            "ca_file = 'bundle.pem'".to_string(),
+            client("client.pem", "client.key"),
+            client("client.pem", "sec1.key"),
+        ] {
+            if let Err(e) = load(&good) {
+                panic!("{good}: {e}");
+            }
+        }
+        for (tls, file) in [
+            ("ca_file = 'garbage.pem'".to_string(), "garbage.pem"),
+            ("ca_file = 'junk.pem'".to_string(), "junk.pem"),
+            ("ca_file = 'client.key'".to_string(), "client.key"),
+            (client("garbage.pem", "client.key"), "garbage.pem"),
+            (client("client.pem", "garbage.pem"), "garbage.pem"),
+            (client("client.pem", "ca.pem"), "ca.pem"),
+            (client("client.pem", "ca.key"), "ca.key"),
+        ] {
+            let err = load(&tls)
+                .err()
+                .unwrap_or_else(|| panic!("{tls}: accepted"));
+            assert!(err.starts_with("receiver 'm': "), "{err}");
+            assert!(err.contains(file), "{tls}: {err}");
+            assert!(!err.contains("secret") && !err.contains("BEGIN"), "{err}");
+        }
+    }
+
     #[test]
     fn mq2raw_receivers_are_validated() {
         let ok = "0A01 IA.AAA BHZ";
         let base = "[[receivers]]\nname = 'm'\nmaps = ['0.map']\n";
         let with = |table: &str| format!("{base}mq2raw = {{ {table} }}\n");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("0.map"), ok).unwrap();
+        openssl_pair(dir.path(), "ca");
         let target = |table: &str| {
-            let rx = load(&with(table), &[ok]).unwrap_or_else(|e| panic!("{table}: {e}"));
+            let rx = toml::from_str::<WincrustConfig>(&with(table))
+                .unwrap()
+                .load_receivers(dir.path())
+                .unwrap_or_else(|e| panic!("{table}: {e}"));
             rx[0].mq2raw.as_ref().unwrap().to_string()
         };
         assert_eq!(target("host = 'h'"), "mqtt://h:1883 topic 'win/data'");
-        // Any existing file will do as the CA: its contents are read when connecting.
         assert_eq!(
-            target("host = 'h', topic = 'win/+', qos = 1, ca_file = '0.map'"),
+            target("host = 'h', topic = 'win/+', qos = 1, ca_file = 'ca.pem'"),
             "mqtts://h:8883 topic 'win/+'"
         );
         target("host = 'h', client_id = 'c', username = 'u', password = 'p'");

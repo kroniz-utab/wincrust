@@ -1,12 +1,18 @@
 //! Native `mq2raw`: subscribes to the topic `raw2mq` publishes WIN data on.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
+
+use rumqttc::tokio_rustls::rustls::pki_types::pem::PemObject;
+use rumqttc::tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rumqttc::tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 use rumqttc::{
     AsyncClient, Event, MqttOptions, Packet, QoS, SubscribeReasonCode, TlsConfiguration, Transport,
 };
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use tokio::sync::mpsc;
 
 use crate::log;
@@ -27,6 +33,7 @@ pub struct Mq2rawConfig {
     pub qos: u8,
     pub client_id: Option<String>,
     pub username: Option<String>,
+    #[serde(default, deserialize_with = "password")]
     pub password: Option<String>,
     pub ca_file: Option<PathBuf>,
     pub cert_file: Option<PathBuf>,
@@ -35,6 +42,13 @@ pub struct Mq2rawConfig {
 
 fn default_topic() -> String {
     "win/data".to_string()
+}
+
+/// serde's own type error quotes the value, which must not reach the log.
+fn password<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(value)
+        .map(Some)
+        .map_err(|_| D::Error::custom("password must be a string"))
 }
 
 /// A validated subscription.
@@ -87,21 +101,16 @@ impl Mq2rawConfig {
             (None, None) => {}
         }
 
-        let read = |path: &Path| {
-            let path = root.join(path);
-            std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
-        };
         let client_auth = match (&self.cert_file, &self.key_file) {
-            (Some(cert), Some(key)) => Some((read(cert)?, read(key)?)),
+            (Some(cert), Some(key)) => Some((root.join(cert), root.join(key))),
             (None, None) => None,
             _ => return Err("mq2raw.cert_file and mq2raw.key_file must be set together".into()),
         };
         if let Some(ca) = &self.ca_file {
-            options.set_transport(Transport::tls_with_config(TlsConfiguration::Simple {
-                ca: read(ca)?,
-                alpn: None,
-                client_auth,
-            }));
+            let tls = tls_config(&root.join(ca), client_auth)?;
+            options.set_transport(Transport::tls_with_config(TlsConfiguration::Rustls(
+                Arc::new(tls),
+            )));
         } else if client_auth.is_some() {
             return Err("mq2raw.cert_file needs mq2raw.ca_file, which turns TLS on".into());
         }
@@ -111,6 +120,42 @@ impl Mq2rawConfig {
             qos,
         })
     }
+}
+
+/// Parse the TLS files now, so a bad one stops the start instead of failing every connection.
+/// Accepts what rumqttc's `TlsConfiguration::Simple` does. Errors never quote the files.
+fn tls_config(ca: &Path, client: Option<(PathBuf, PathBuf)>) -> Result<ClientConfig, String> {
+    let mut roots = RootCertStore::empty();
+    roots.add_parsable_certificates(certificates(ca)?);
+    if roots.is_empty() {
+        return Err(format!("{}: no usable CA certificate", ca.display()));
+    }
+    // Deprecated in favour of naming a provider; keep picking `ring` from the crate features,
+    // as rumqttc does. Its `default_provider` is deprecated too.
+    #[allow(deprecated)]
+    let builder = ClientConfig::builder().with_root_certificates(roots);
+    let Some((cert, key)) = client else {
+        return Ok(builder.with_no_client_auth());
+    };
+    let chain = certificates(&cert)?;
+    if chain.is_empty() {
+        return Err(format!("{}: no client certificate", cert.display()));
+    }
+    let der = PrivateKeyDer::from_pem_slice(&read(&key)?)
+        .map_err(|_| format!("{}: no usable private key", key.display()))?;
+    builder
+        .with_client_auth_cert(chain, der)
+        .map_err(|e| format!("{} with {}: {e}", cert.display(), key.display()))
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
+    CertificateDer::pem_slice_iter(&read(path)?)
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("{}: not valid PEM", path.display()))
 }
 
 /// Hand every message to the engine until it stops, reconnecting for as long as that takes.
