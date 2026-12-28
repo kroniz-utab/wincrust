@@ -14,7 +14,8 @@ pub struct WincrustConfig {
     pub default_network: String,
     pub fifo_path: PathBuf,
     pub buffer_records: u32,
-    pub receivers: Vec<ReceiverConfig>,
+    /// Deserialized one by one, so that an error can name its Receiver.
+    pub receivers: Vec<toml::Value>,
 }
 
 impl Default for WincrustConfig {
@@ -62,27 +63,43 @@ impl WincrustConfig {
             ));
         }
 
-        let mut names = HashSet::new();
-        let mut ports: HashMap<u16, &str> = HashMap::new();
+        let mut names: HashSet<String> = HashSet::new();
+        let mut ports: HashMap<u16, String> = HashMap::new();
         let mut streams: HashMap<String, String> = HashMap::new();
         let mut out = Vec::with_capacity(self.receivers.len());
         // tokio panics on a zero-capacity channel, so reject it before any Receiver starts.
         if self.buffer_records == 0 {
             return Err("buffer_records must be at least 1".into());
         }
-        for rx in &self.receivers {
+        for (i, value) in self.receivers.iter().enumerate() {
+            let label = value
+                .get("name")
+                .and_then(toml::Value::as_str)
+                .filter(|name| !name.trim().is_empty());
+            let who = label.map_or_else(
+                || format!("receiver #{}", i + 1),
+                |name| format!("receiver '{name}'"),
+            );
+            // serde would quote a wrongly typed value, and this one may be a URL with a password.
+            if value.get("mq2raw").is_some_and(|v| !v.is_table()) {
+                return Err(format!("{who}: mq2raw must be a table"));
+            }
+            let rx: ReceiverConfig = value
+                .clone()
+                .try_into()
+                .map_err(|e: toml::de::Error| format!("{who}: {}", e.to_string().trim_end()))?;
             let name = rx.name.as_str();
             if name.trim().is_empty() {
-                return Err("a receiver has an empty name".into());
+                return Err(format!("{who}: name must not be empty"));
             }
             let fail = |msg: String| format!("receiver '{name}': {msg}");
-            if !names.insert(name) {
+            if !names.insert(name.to_string()) {
                 return Err(fail("name is used by more than one receiver".into()));
             }
             let (port, mq2raw) = match (rx.port, &rx.mq2raw) {
                 (Some(0), None) => return Err(fail("port must be 1-65535".into())),
                 (Some(port), None) => {
-                    if let Some(other) = ports.insert(port, name) {
+                    if let Some(other) = ports.insert(port, name.to_string()) {
                         return Err(fail(format!(
                             "port {port} is already used by receiver '{other}'"
                         )));
@@ -305,6 +322,43 @@ mod tests {
     }
 
     #[test]
+    fn type_errors_and_unknown_keys_name_the_receiver() {
+        for extra in [
+            "port = 70000",
+            "prot = 3",
+            "bind = 'foo'",
+            "max_wait_secs = 1.5",
+        ] {
+            let cfg = A.replace("port = 1\n", "") + extra;
+            rejects(&cfg, &[], "receiver 'a': ");
+        }
+        let second = |entry: &str| format!("{A}[[receivers]]\n{entry}\n");
+        let ok = "0A01 IA.AAA BHZ";
+        rejects(&second("port = 2"), &[ok], "receiver #2: ");
+        rejects(&second("name = 5"), &[ok], "receiver #2: ");
+        rejects(&second("name = ' '\nprot = 3"), &[ok], "receiver #2: ");
+        rejects("receivers = [1]", &[], "receiver #1: ");
+    }
+
+    #[test]
+    fn a_password_is_never_echoed() {
+        let with = |mq2raw: &str| {
+            format!("[[receivers]]\nname = 'm'\nmaps = ['0.map']\nmq2raw = {mq2raw}\n")
+        };
+        for mq2raw in [
+            "{ host = 'h', username = 'u', password = 8675309 }",
+            "{ host = 'h', username = 'u', password = 8675.309 }",
+            "{ host = 'h', username = 'u', password = [8675309] }",
+            "{ host = 'h', username = 'u', password = { x = 8675309 } }",
+            "'mqtt://u:8675309@h'",
+        ] {
+            let err = load(&with(mq2raw), &[]).err().expect("config was accepted");
+            assert!(err.contains("receiver 'm': "), "{err}");
+            assert!(!err.contains("8675"), "{err}");
+        }
+    }
+
+    #[test]
     fn max_wait_secs_sets_the_engine_waits() {
         let ok = "0A01 IA.AAA BHZ";
         let waits = |cfg: &str| {
@@ -338,7 +392,12 @@ mod tests {
             .current_dir(dir)
             .args(["req", "-x509", "-nodes", "-days", "1", "-subj", "/CN=test"])
             .args(["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"])
-            .args(["-keyout", &format!("{name}.key"), "-out", &format!("{name}.pem")])
+            .args([
+                "-keyout",
+                &format!("{name}.key"),
+                "-out",
+                &format!("{name}.pem"),
+            ])
             .output()
             .expect("openssl CLI");
         assert!(out.status.success(), "{out:?}");
@@ -392,7 +451,9 @@ mod tests {
             (client("client.pem", "ca.pem"), "ca.pem"),
             (client("client.pem", "ca.key"), "ca.key"),
         ] {
-            let err = load(&tls).err().unwrap_or_else(|| panic!("{tls}: accepted"));
+            let err = load(&tls)
+                .err()
+                .unwrap_or_else(|| panic!("{tls}: accepted"));
             assert!(err.starts_with("receiver 'm': "), "{err}");
             assert!(err.contains(file), "{tls}: {err}");
             assert!(!err.contains("secret") && !err.contains("BEGIN"), "{err}");

@@ -11,7 +11,8 @@ use rumqttc::tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use rumqttc::{
     AsyncClient, Event, MqttOptions, Packet, QoS, SubscribeReasonCode, TlsConfiguration, Transport,
 };
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use tokio::sync::mpsc;
 
 use crate::log;
@@ -32,6 +33,7 @@ pub struct Mq2rawConfig {
     pub qos: u8,
     pub client_id: Option<String>,
     pub username: Option<String>,
+    #[serde(default, deserialize_with = "password")]
     pub password: Option<String>,
     pub ca_file: Option<PathBuf>,
     pub cert_file: Option<PathBuf>,
@@ -40,6 +42,13 @@ pub struct Mq2rawConfig {
 
 fn default_topic() -> String {
     "win/data".to_string()
+}
+
+/// serde's own type error quotes the value, which must not reach the log.
+fn password<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(value)
+        .map(Some)
+        .map_err(|_| D::Error::custom("password must be a string"))
 }
 
 /// A validated subscription.
@@ -121,6 +130,9 @@ fn tls_config(ca: &Path, client: Option<(PathBuf, PathBuf)>) -> Result<ClientCon
     if roots.is_empty() {
         return Err(format!("{}: no usable CA certificate", ca.display()));
     }
+    // Deprecated in favour of naming a provider; keep picking `ring` from the crate features,
+    // as rumqttc does. Its `default_provider` is deprecated too.
+    #[allow(deprecated)]
     let builder = ClientConfig::builder().with_root_certificates(roots);
     let Some((cert, key)) = client else {
         return Ok(builder.with_no_client_auth());
