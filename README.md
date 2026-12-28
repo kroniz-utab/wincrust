@@ -32,6 +32,22 @@ scripts/package.sh target/x86_64-unknown-linux-musl/release/wincrust
 
 `marketplace.toml` di root menamai arsip di `dist/` beserta sha256-nya, jadi keduanya harus dikemas dengan `scripts/package.sh` yang sama. `dist/` tidak di-commit. Untuk server lain, salin `marketplace.toml` dan `dist/` ke folder yang sama di sana, lalu jalankan `marketplace add` dan `plugin install` dengan path folder itu. Katalog untuk rilis di GitHub dibuat dengan `scripts/package.sh --archive-base-url https://github.com/kroniz-utab/wincrust/releases/download/<tag>`, sehingga `archive` menunjuk URL aset release, bukan `dist/`. Kedua bentuk katalog diverifikasi ulang oleh skrip terhadap `plugin.toml` dan sha256 arsip sebelum ditulis.
 
+### Menandatangani katalog
+
+Tanpa key, katalog tidak ditandatangani. Untuk rilis, maintainer membuat key Ed25519 satu kali:
+
+```bash
+(umask 077 && openssl genpkey -algorithm ed25519 -out ~/wincrust-signing.pem)
+```
+
+File ini rahasia: simpan offline di tangan maintainer (beserta cadangannya), di luar checkout, dan jangan pernah di-commit.
+
+```bash
+scripts/package.sh --sign-key ~/wincrust-signing.pem    # atau env WINCRUST_SIGNING_KEY
+```
+
+Path relatif dibaca dari root repo. Katalog lalu memuat `public_key` dan `signature` arsip. `crustcomp` mengunci (pin) public key itu saat `marketplace add`. Jika key hilang atau diganti, `crustcomp` menolak katalog baru, dan setiap pengguna harus menjalankan `crustcomp marketplace remove wincrust` lalu `marketplace add` lagi.
+
 ## Konfigurasi
 
 **1. `etc/plugins/wincrust.toml`**
@@ -175,7 +191,7 @@ Jika sebuah Receiver gagal, wincrust berhenti dengan error dan Supervisor menyal
 
 ## Pengembangan
 
-Build mengambil dependensi dari crates.io. Untuk test end-to-end, siapkan direktori paket Plugin di `../seedcrust/plugins/seedcrust` serta binary `crustcomp` dan `seedcrust`. Arahkan `CRUSTCOMP_BIN` dan `SEEDCRUST_BIN` ke binary yang ingin diuji. Secara default, test memakai `target/debug/` dari checkout masing-masing di folder induk.
+Build mengambil dependensi dari crates.io. Untuk test end-to-end, siapkan direktori paket Plugin di `../seedcrust/plugins/seedcrust` serta binary `crustcomp` dan `seedcrust`. Arahkan `CRUSTCOMP_BIN` dan `SEEDCRUST_BIN` ke binary yang ingin diuji. Test end-to-end juga memakai `openssl` dan `python3`. Secara default, test memakai `target/debug/` dari checkout masing-masing di folder induk.
 
 ```bash
 cargo test --locked

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Pack dist/wincrust-<version>.tar.zst and regenerate marketplace.toml.
-# Usage: scripts/package.sh [--archive-base-url <url>] [--output <path>] [--dist-dir <dir>] [--skip-build] [BINARY]
+# Usage: scripts/package.sh [--sign-key <ed25519-private-key.pem>] [--archive-base-url <url>] [--output <path>] [--dist-dir <dir>] [--skip-build] [BINARY]
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+SIGN_KEY="${WINCRUST_SIGNING_KEY:-}"
 ARCHIVE_BASE_URL="${WINCRUST_ARCHIVE_BASE_URL:-}"
 OUT_MANIFEST="marketplace.toml"
 DIST_DIR="dist"
@@ -12,6 +13,15 @@ bin=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --sign-key)
+      SIGN_KEY="${2:?missing path for --sign-key}"
+      shift 2
+      ;;
+    --sign-key=*)
+      SIGN_KEY="${1#*=}"
+      : "${SIGN_KEY:?missing path for --sign-key}"
+      shift
+      ;;
     --archive-base-url)
       ARCHIVE_BASE_URL="${2:?missing URL for --archive-base-url}"
       shift 2
@@ -41,7 +51,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: $0 [--archive-base-url <url>] [--output <path>] [--dist-dir <dir>] [--skip-build] [BINARY]"
+      echo "Usage: $0 [--sign-key <ed25519-private-key.pem>] [--archive-base-url <url>] [--output <path>] [--dist-dir <dir>] [--skip-build] [BINARY]"
       exit 0
       ;;
     -*)
@@ -71,6 +81,23 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' plugin.toml)
   exit 1
 }
 
+# Check the key before anything is written. The catalog carries the raw 32-byte public
+# key: what follows the fixed Ed25519 DER prefix.
+public_key=""
+public_key_line=""
+if [[ -n "$SIGN_KEY" ]]; then
+  der=$(openssl pkey -in "$SIGN_KEY" -pubout -outform DER 2>/dev/null | od -An -tx1 -v | tr -d ' \n') || {
+    echo "cannot read signing key '$SIGN_KEY'" >&2
+    exit 1
+  }
+  [[ "$der" == 302a300506032b6570032100* ]] || {
+    echo "signing key '$SIGN_KEY' is not an Ed25519 private key" >&2
+    exit 1
+  }
+  public_key="${der:24}"
+  public_key_line=$'\n'"public_key = \"$public_key\""
+fi
+
 archive_name="wincrust-$version.tar.zst"
 archive="$DIST_DIR/$archive_name"
 if [[ -n "$ARCHIVE_BASE_URL" ]]; then
@@ -87,6 +114,12 @@ mkdir -p "$DIST_DIR" "$(dirname "$OUT_MANIFEST")"
 "${CRUSTCOMP_BIN:-crustcomp}" plugin pack . \
   --bin "$bin" --out "$archive"
 
+signature_line=""
+if [[ -n "$SIGN_KEY" ]]; then
+  signature=$(openssl pkeyutl -sign -rawin -inkey "$SIGN_KEY" -in "$archive" | od -An -tx1 -v | tr -d ' \n')
+  signature_line=$'\n'"signature = \"$signature\""
+fi
+
 # The catalog names the archive it was packed with: a relative dist/ path for a local
 # Marketplace, or an absolute release URL with --archive-base-url. A git checkout cannot
 # be the Marketplace: it is read as a Git Marketplace, clones only committed files, and
@@ -94,20 +127,20 @@ mkdir -p "$DIST_DIR" "$(dirname "$OUT_MANIFEST")"
 cat > "$OUT_MANIFEST" <<EOF
 [marketplace]
 name = "wincrust"
-description = "Live WIN telemetry receiver for seedcrust"
+description = "Live WIN telemetry receiver for seedcrust"$public_key_line
 
 [[plugins]]
 name = "wincrust"
 archive = "$archive_ref"
-sha256 = "$(sha256sum "$archive" | cut -d' ' -f1)"
+sha256 = "$(sha256sum "$archive" | cut -d' ' -f1)"$signature_line
 $(grep -E '^(version|description|crustcomp_api|ipc_proto|os|arch|dependencies) = ' plugin.toml)
 EOF
 
 # Read the catalog back the way crustcomp does, and check it against the archive on disk.
-python3 - "$OUT_MANIFEST" "$archive" "$archive_ref" <<'PY'
-import hashlib, sys, tomllib
+python3 - "$OUT_MANIFEST" "$archive" "$archive_ref" "$public_key" <<'PY'
+import hashlib, subprocess, sys, tempfile, tomllib
 
-manifest_path, archive_path, archive_ref = sys.argv[1:4]
+manifest_path, archive_path, archive_ref, public_key = sys.argv[1:5]
 with open(manifest_path, "rb") as f:
     catalog = tomllib.load(f)
 with open("plugin.toml", "rb") as f:
@@ -122,6 +155,20 @@ assert entry["archive"] == archive_ref, f"archive mismatch: {entry['archive']} !
 with open(archive_path, "rb") as f:
     digest = hashlib.sha256(f.read()).hexdigest()
 assert entry["sha256"] == digest, f"sha256 mismatch: {entry['sha256']} != {digest}"
+assert catalog["marketplace"].get("public_key", "") == public_key, "public_key mismatch"
+if public_key:
+    with tempfile.NamedTemporaryFile() as pub, tempfile.NamedTemporaryFile() as sig:
+        pub.write(bytes.fromhex("302a300506032b6570032100" + public_key))
+        sig.write(bytes.fromhex(entry["signature"]))
+        pub.flush()
+        sig.flush()
+        subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", "DER", "-inkey", pub.name,
+             "-rawin", "-in", archive_path, "-sigfile", sig.name],
+            check=True, capture_output=True,
+        )
+else:
+    assert "signature" not in entry, "signature in an unsigned catalog"
 PY
 
 echo "Updated $OUT_MANIFEST"
