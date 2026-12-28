@@ -10,7 +10,7 @@ Base your branch on `development` and run what CI runs:
 python3 -I scripts/test_third_party_licenses.py
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --bin wincrust --test marketplace --test outage -- \
+cargo test --locked --bin wincrust --test marketplace --test outage --test version -- \
   --skip stop_with_undeliverable_records_warns_with_the_loss_before_exit \
   --skip supervisor_restarts_wincrust_after_it_crashes
 cargo deny check licenses

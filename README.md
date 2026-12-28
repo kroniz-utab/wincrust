@@ -203,6 +203,10 @@ Peringatan yang perlu ditindaklanjuti:
 
 Jika sebuah Receiver gagal, wincrust berhenti dengan error dan Supervisor menyalakannya lagi.
 
+## Rilis
+
+Langkah rilis untuk maintainer (belum otomatis): [docs/releasing.md](docs/releasing.md).
+
 ## Pengembangan
 
 Build mengambil dependensi dari crates.io. Untuk test end-to-end, siapkan direktori paket Plugin di `../seedcrust/plugins/seedcrust` serta binary `crustcomp` dan `seedcrust`. Arahkan `CRUSTCOMP_BIN` dan `SEEDCRUST_BIN` ke binary yang ingin diuji. Test end-to-end juga memakai `openssl` dan `python3`. Secara default, test memakai `target/debug/` dari checkout masing-masing di folder induk.
