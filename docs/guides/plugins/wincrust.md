@@ -117,7 +117,7 @@ Records leave `wincrust` through the named pipe at `fifo_path` (default `var/run
 
 - While `seedcrust` is away, records wait in memory, up to `buffer_records` (default `131072`, 512 bytes of data each). New records are dropped once it is full, so UDP keeps being read.
 - Several Receivers share the FIFO. A 512-byte write is below `PIPE_BUF`, so writes stay atomic.
-- There is no acknowledgement: records already handed over when `seedcrust` crashes can be lost.
+- There is no acknowledgement: records already handed over when `seedcrust` crashes can be lost. A normal `seedcrust` stop or restart can lose them too: its `mseedfifo` Driver does not drain the pipe, so up to 64 KiB (about 128 records) counted in `records_sent` are discarded.
 - On stop, `wincrust` flushes for up to 10 seconds. The Supervisor's stop grace is 15 seconds (`[supervisor] stop_grace_timeout_secs`), so buffered records are reported lost before a `SIGKILL`. Anything still undelivered is logged as `lost=N`.
 
 ---

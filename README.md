@@ -165,7 +165,7 @@ Log memuat ringkasan tiap Receiver setiap 60 detik dan sekali lagi saat berhenti
 Peringatan yang perlu ditindaklanjuti:
 
 - **`has no reader`**: jalankan `seedcrust`, lalu pastikan `fifo_path` di `seedcrust.toml` menunjuk ke file yang sama dengan `fifo_path` wincrust.
-- **`seedcrust stopped reading`**: `seedcrust` berhenti. Record ditahan di memori dan dikirim setelah `seedcrust` kembali. Isi buffer hilang jika wincrust ikut mati.
+- **`seedcrust stopped reading`**: `seedcrust` berhenti. Record ditahan di memori dan dikirim setelah `seedcrust` kembali. Isi buffer hilang jika wincrust ikut mati. Record yang masih berada di pipe (hingga 64 KiB, sekitar 128 record) bisa hilang walaupun sudah dihitung di `records_sent`, juga pada stop atau restart `seedcrust` yang normal, karena driver `mseedfifo` belum menguras pipe saat berhenti.
 - **`no connection to mqtt://...`**: broker tidak bisa dihubungi atau menolak login; alasannya ada dalam kurung. wincrust terus mencoba, dan `subscribed to` muncul setelah berhasil.
 - **`broker refused the subscription`**: user tersebut tidak diizinkan membaca topic itu. Perbaiki ACL broker, lalu restart wincrust.
 - **`buffer_records full`**: data baru sedang terbuang. Hidupkan kembali `seedcrust`, atau naikkan `buffer_records` jika gangguan seperti ini sering lama.

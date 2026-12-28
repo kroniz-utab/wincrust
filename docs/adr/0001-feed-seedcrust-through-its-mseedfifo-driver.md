@@ -17,4 +17,4 @@ status: accepted
 
 - The FIFO path is set in two files. A mismatch delivers nothing, so `wincrust` warns in its log while the FIFO has no reader.
 - `dependencies = ["seedcrust"]` checks presence only. A minimum-version check is deferred until both are publicly released.
-- There is no acknowledgement: records already handed over when `seedcrust` crashes can be lost.
+- There is no acknowledgement: records already handed over when `seedcrust` crashes, stops or restarts can be lost.
