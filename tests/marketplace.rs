@@ -4,6 +4,7 @@
 //! archive. The end-to-end install test (e2e.rs) runs that script with a throwaway key and
 //! installs `wincrust@wincrust` from the signed result.
 
+use std::io::Write;
 use std::path::Path;
 
 use crustcomp_sdk::marketplace::{
@@ -73,7 +74,15 @@ fn archive_sha256_matches_the_catalog() {
     };
     let archive = here.join(&entry.archive);
     let Ok(bytes) = std::fs::read(&archive) else {
-        // dist/ is ignored and absent until `scripts/package.sh` runs.
+        // dist/ is ignored and absent until `scripts/package.sh` runs. Written to stderr
+        // directly, because the test harness hides `eprintln!` of a passing test.
+        writeln!(
+            std::io::stderr(),
+            "SKIPPED archive_sha256_matches_the_catalog: {} is missing, nothing was checked; \
+             run scripts/package.sh",
+            archive.display()
+        )
+        .unwrap();
         return;
     };
     assert_eq!(

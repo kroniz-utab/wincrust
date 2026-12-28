@@ -86,7 +86,19 @@ impl Crust {
         let out = self.dir.path().join(format!("{name}.tar.zst"));
         let out = out.to_str().unwrap().to_string();
         let (dir, bin) = (plugin_dir.to_str().unwrap(), bin.to_str().unwrap());
-        self.run(&["plugin", "pack", dir, "--bin", bin, "--out", &out]);
+        // The sibling seedcrust Plugin directory has no LICENSE of its own.
+        let license = concat!(env!("CARGO_MANIFEST_DIR"), "/LICENSE");
+        self.run(&[
+            "plugin",
+            "pack",
+            dir,
+            "--bin",
+            bin,
+            "--out",
+            &out,
+            "--license",
+            license,
+        ]);
         out
     }
 
