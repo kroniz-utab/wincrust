@@ -236,11 +236,11 @@ class Release(unittest.TestCase):
         self.assertIn("ruleset 11 is NOT RESTORED", out)
         self.assertEqual(state["rulesets"], {"11": "disabled", "22": "active"})
 
-    def test_restore_fails_after_a_published_release(self):
-        # Tag already there, so only the restore handler touches the rulesets.
-        _, out, state = self.run_case(1, pr="MERGED", tag=SHA, stuck="22")
+    def test_restore_of_the_second_ruleset_fails(self):
+        _, out, state = self.run_case(1, stuck="22")
         self.assertIn("ruleset 22 is NOT RESTORED", out)
-        self.assertTrue(self.published(state))
+        self.assertEqual(state["rulesets"], {"11": "active", "22": "disabled"})
+        self.assertFalse(self.published(state))
 
     def test_bad_asset_stays_a_draft(self):
         _, _, state = self.run_case(1, binary_version="0.0.9")
