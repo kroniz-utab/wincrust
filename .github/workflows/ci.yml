@@ -3,7 +3,7 @@ name: ci
 
 on:
   push:
-    branches: [development]
+    branches: [development, nightly, stable]
   pull_request:
 
 permissions:
