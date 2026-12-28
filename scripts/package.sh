@@ -112,8 +112,31 @@ if [[ -z "$bin" ]]; then
   [[ "$SKIP_BUILD" -eq 1 ]] || cargo build --release --locked
 fi
 mkdir -p "$DIST_DIR" "$(dirname "$OUT_MANIFEST")"
+
+# The texts of what is linked into the binary, including the Rust standard library. A static
+# binary is the musl build, which links musl too.
+third_party="$DIST_DIR/THIRD-PARTY-LICENSES.txt"
+target="$(rustc -vV | sed -n 's/^host: //p')"
+runtime_notices=("$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html")
+# ldd exits with 1 for some static binaries, so keep its status out of the test.
+if [[ "$(ldd "$bin" 2>&1 || true)" =~ statically\ linked|not\ a\ dynamic\ executable ]]; then
+  target=x86_64-unknown-linux-musl
+  runtime_notices+=(scripts/licenses/musl-COPYRIGHT)
+fi
+cargo metadata --locked --format-version 1 --filter-platform "$target" > "$DIST_DIR/metadata.json"
+python3 -I scripts/third-party-licenses.py --title "Third-party software in the wincrust binary" \
+  "$DIST_DIR/metadata.json" "$third_party" "${runtime_notices[@]}"
+rm "$DIST_DIR/metadata.json"
+
 "${CRUSTCOMP_BIN:-crustcomp}" plugin pack . \
-  --bin "$bin" --out "$archive"
+  --bin "$bin" --out "$archive" \
+  --license LICENSE --notice NOTICE --third-party-licenses "$third_party"
+for file in LICENSE NOTICE THIRD-PARTY-LICENSES.txt; do
+  if ! tar --zstd -xOf "$archive" "$file" | grep '[^[:space:]]' >/dev/null; then
+    echo "$archive: $file is missing or empty" >&2
+    exit 1
+  fi
+done
 
 signature_line=""
 if [[ -n "$SIGN_KEY" ]]; then

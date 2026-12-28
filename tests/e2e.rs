@@ -128,6 +128,11 @@ fn install_gate_two_receivers_and_seedcrust_outage() {
     std::fs::write(&catalog_path, &catalog).unwrap();
     crust.run(&["marketplace", "update"]);
     crust.run(&["plugin", "install", "wincrust@wincrust"]);
+    for file in ["LICENSE", "NOTICE", "THIRD-PARTY-LICENSES.txt"] {
+        let path = crust.root().join("plugins/wincrust").join(file);
+        let text = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(!text.trim_ascii().is_empty(), "empty {}", path.display());
+    }
     crust
         .try_run(&["plugin", "remove", "seedcrust"])
         .unwrap_err();

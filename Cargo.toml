@@ -10,9 +10,9 @@ publish = false
 unsafe_code = "forbid"
 
 [dependencies]
-crustcomp-sdk = "0.2.0"
-win2sl-codec = "0.1.0"
-win2sl-ingest = "0.1.1"
+crustcomp-sdk = "0.3.0"
+win2sl-codec = "0.1.1"
+win2sl-ingest = "0.1.2"
 rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
 serde = { version = "1", features = ["derive"] }
 socket2 = "0.6"
@@ -20,7 +20,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync"
 toml = "0.8"
 
 [dev-dependencies]
-seedcrust-seismic = "0.1.2"
+seedcrust-seismic = "0.1.4"
 tempfile = "3"
 
 [profile.release]
