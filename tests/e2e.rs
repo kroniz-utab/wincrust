@@ -11,6 +11,26 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use common::*;
 use crustcomp_sdk::marketplace::sha256_hex;
 
+/// `--target` and `--rust-copyright` of this toolchain, which built the binaries under test.
+fn host_build_args() -> [String; 4] {
+    let rustc = |args: &[&str]| {
+        let out = Command::new("rustc").args(args).output().expect("rustc");
+        String::from_utf8(out.stdout).expect("utf-8")
+    };
+    let version = rustc(&["-vV"]);
+    let host = version
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .expect("host triple");
+    let sysroot = rustc(&["--print", "sysroot"]);
+    [
+        "--target".into(),
+        host.into(),
+        "--rust-copyright".into(),
+        format!("{}/share/doc/rust/COPYRIGHT-library.html", sysroot.trim()),
+    ]
+}
+
 /// Run `scripts/package.sh`, writing the catalog and `dist/` only under `out`.
 fn package(crust: &Crust, key: &Path, out: &Path) -> Output {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/package.sh");
@@ -21,6 +41,7 @@ fn package(crust: &Crust, key: &Path, out: &Path) -> Output {
         .arg(out.join("marketplace.toml"))
         .arg("--dist-dir")
         .arg(out.join("dist"))
+        .args(host_build_args())
         .arg(env!("CARGO_BIN_EXE_wincrust"))
         .env("CRUSTCOMP_BIN", &crust.bin)
         .env_remove("WINCRUST_ARCHIVE_BASE_URL")

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Pack dist/wincrust-<version>.tar.zst and regenerate marketplace.toml.
-# Usage: scripts/package.sh [--sign-key <ed25519-private-key.pem>] [--archive-base-url <url>] [--output <path>] [--dist-dir <dir>] [--skip-build] [BINARY]
+# Usage: scripts/package.sh [--sign-key <ed25519-private-key.pem>] [--archive-base-url <url>] [--output <path>] [--dist-dir <dir>] [--skip-build] [--target <triple> --rust-copyright <file>] [BINARY]
+# A BINARY or --skip-build needs --target and --rust-copyright: those of the build that made it.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -9,6 +10,8 @@ ARCHIVE_BASE_URL="${WINCRUST_ARCHIVE_BASE_URL:-}"
 OUT_MANIFEST="marketplace.toml"
 DIST_DIR="dist"
 SKIP_BUILD=0
+TARGET=""
+RUST_COPYRIGHT=""
 bin=""
 
 while [[ $# -gt 0 ]]; do
@@ -50,8 +53,24 @@ while [[ $# -gt 0 ]]; do
       SKIP_BUILD=1
       shift
       ;;
+    --target)
+      TARGET="${2:?missing triple for --target}"
+      shift 2
+      ;;
+    --target=*)
+      TARGET="${1#*=}"
+      shift
+      ;;
+    --rust-copyright)
+      RUST_COPYRIGHT="${2:?missing path for --rust-copyright}"
+      shift 2
+      ;;
+    --rust-copyright=*)
+      RUST_COPYRIGHT="${1#*=}"
+      shift
+      ;;
     -h|--help)
-      echo "Usage: $0 [--sign-key <ed25519-private-key.pem>] [--archive-base-url <url>] [--output <path>] [--dist-dir <dir>] [--skip-build] [BINARY]"
+      echo "Usage: $0 [--sign-key <ed25519-private-key.pem>] [--archive-base-url <url>] [--output <path>] [--dist-dir <dir>] [--skip-build] [--target <triple> --rust-copyright <file>] [BINARY]"
       exit 0
       ;;
     -*)
@@ -64,6 +83,38 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# Refuses a binary that is not what $2 says, so that the notices match what was linked. Reads the
+# ELF program headers: the loader path, or for a static binary the ABI note that only glibc leaves.
+check_target() {
+  python3 -I - "$1" "$2" <<'PY'
+import struct, sys
+
+path, target = sys.argv[1:]
+with open(path, "rb") as f:
+    data = f.read()
+if data[:6] != b"\x7fELF\x02\x01":
+    sys.exit(f"{path}: not a 64-bit little-endian ELF file, so its target cannot be determined")
+arch = {62: "x86_64", 183: "aarch64"}.get(struct.unpack_from("<H", data, 18)[0])
+headers = struct.unpack_from("<Q", data, 32)[0]
+size, count = struct.unpack_from("<HH", data, 54)
+loader, glibc_note = b"", False
+for i in range(count):
+    kind, _, offset = struct.unpack_from("<IIQ", data, headers + i * size)
+    length = struct.unpack_from("<Q", data, headers + i * size + 32)[0]
+    segment = data[offset:offset + length]
+    if kind == 3:  # PT_INTERP
+        loader = segment
+    elif kind == 4:  # PT_NOTE: NT_GNU_ABI_TAG
+        glibc_note |= struct.pack("<III4s", 4, 16, 1, b"GNU\0") in segment
+if loader:
+    libc = "musl" if b"ld-musl" in loader else "gnu"
+else:
+    libc = "gnu" if glibc_note else "musl"
+if arch is None or not (target.startswith(f"{arch}-") and target.endswith(f"-linux-{libc}")):
+    sys.exit(f"{path}: this is a {arch} {libc} binary, not a {target} one")
+PY
+}
 
 if [[ -n "$ARCHIVE_BASE_URL" ]]; then
   while [[ "$ARCHIVE_BASE_URL" == */ ]]; do
@@ -107,23 +158,39 @@ else
   archive_ref="dist/$archive_name"
 fi
 
+# The notices must be those of the build that made the binary. Only a build made here tells them.
+if [[ -n "$bin" || "$SKIP_BUILD" -eq 1 ]]; then
+  [[ -n "$TARGET" && -n "$RUST_COPYRIGHT" ]] || {
+    echo "this binary was built elsewhere: pass --target <triple> and --rust-copyright <COPYRIGHT-library.html> of that build" >&2
+    exit 1
+  }
+else
+  [[ -z "$TARGET$RUST_COPYRIGHT" ]] || {
+    echo "--target and --rust-copyright are only for a prebuilt binary" >&2
+    exit 1
+  }
+  TARGET="$(rustc -vV | sed -n 's/^host: //p')"
+  RUST_COPYRIGHT="$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
+fi
+[[ -f "$RUST_COPYRIGHT" ]] || {
+  echo "no such file: $RUST_COPYRIGHT" >&2
+  exit 1
+}
+runtime_notices=("$RUST_COPYRIGHT")
+if [[ "$TARGET" == *-musl* ]]; then
+  runtime_notices+=(scripts/licenses/musl-COPYRIGHT)
+fi
 if [[ -z "$bin" ]]; then
   bin="${CARGO_TARGET_DIR:-target}/release/wincrust"
   [[ "$SKIP_BUILD" -eq 1 ]] || cargo build --release --locked
 fi
 mkdir -p "$DIST_DIR" "$(dirname "$OUT_MANIFEST")"
 
-# The texts of what is linked into the binary, including the Rust standard library. A static
-# binary is the musl build, which links musl too.
+# The texts of what is linked into the binary, including the Rust standard library and, for a
+# musl build, musl.
+check_target "$bin" "$TARGET"
 third_party="$DIST_DIR/THIRD-PARTY-LICENSES.txt"
-target="$(rustc -vV | sed -n 's/^host: //p')"
-runtime_notices=("$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html")
-# ldd exits with 1 for some static binaries, so keep its status out of the test.
-if [[ "$(ldd "$bin" 2>&1 || true)" =~ statically\ linked|not\ a\ dynamic\ executable ]]; then
-  target=x86_64-unknown-linux-musl
-  runtime_notices+=(scripts/licenses/musl-COPYRIGHT)
-fi
-cargo metadata --locked --format-version 1 --filter-platform "$target" > "$DIST_DIR/metadata.json"
+cargo metadata --locked --format-version 1 --filter-platform "$TARGET" > "$DIST_DIR/metadata.json"
 python3 -I scripts/third-party-licenses.py --title "Third-party software in the wincrust binary" \
   "$DIST_DIR/metadata.json" "$third_party" "${runtime_notices[@]}"
 rm "$DIST_DIR/metadata.json"

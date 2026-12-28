@@ -26,9 +26,14 @@ Binary hasil build lokal membutuhkan glibc yang setara atau lebih baru dari mesi
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo \
   -v "$PWD":/src -w /src \
-  rust:1-alpine cargo build --release --locked --target x86_64-unknown-linux-musl
-scripts/package.sh target/x86_64-unknown-linux-musl/release/wincrust
+  rust:1-alpine sh -ec 'cargo build --release --locked --target x86_64-unknown-linux-musl
+    cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" target/x86_64-unknown-linux-musl/release/'
+scripts/package.sh --target x86_64-unknown-linux-musl \
+  --rust-copyright target/x86_64-unknown-linux-musl/release/COPYRIGHT-library.html \
+  target/x86_64-unknown-linux-musl/release/wincrust
 ```
+
+Binary yang tidak di-build oleh skrip (argumen binary atau `--skip-build`) wajib disertai `--target` dan `--rust-copyright` dari build tersebut, agar teks lisensi di arsip sesuai dengan yang di-link ke binary. Skrip menolak jika binary tidak cocok dengan target.
 
 `marketplace.toml` di root menamai arsip di `dist/` beserta sha256-nya, jadi keduanya harus dikemas dengan `scripts/package.sh` yang sama. `dist/` tidak di-commit. Untuk server lain, salin `marketplace.toml` dan `dist/` ke folder yang sama di sana, lalu jalankan `marketplace add` dan `plugin install` dengan path folder itu. Katalog untuk rilis di GitHub dibuat dengan `scripts/package.sh --archive-base-url https://github.com/kroniz-utab/wincrust/releases/download/<tag>`, sehingga `archive` menunjuk URL aset release, bukan `dist/`. Kedua bentuk katalog diverifikasi ulang oleh skrip terhadap `plugin.toml` dan sha256 arsip sebelum ditulis.
 
@@ -48,6 +53,8 @@ Untuk rilis di GitHub, tandatangani katalog yang menunjuk URL aset release, lalu
 scripts/package.sh --sign-key ~/wincrust-signing.pem \
   --archive-base-url https://github.com/kroniz-utab/wincrust/releases/download/<tag> \
   --output dist/marketplace.toml \
+  --target x86_64-unknown-linux-musl \
+  --rust-copyright target/x86_64-unknown-linux-musl/release/COPYRIGHT-library.html \
   target/x86_64-unknown-linux-musl/release/wincrust
 ```
 
