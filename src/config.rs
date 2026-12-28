@@ -332,19 +332,91 @@ mod tests {
         }
     }
 
+    /// A throwaway self-signed certificate `<name>.pem` and its key `<name>.key` in `dir`.
+    fn openssl_pair(dir: &Path, name: &str) {
+        let out = std::process::Command::new("openssl")
+            .current_dir(dir)
+            .args(["req", "-x509", "-nodes", "-days", "1", "-subj", "/CN=test"])
+            .args(["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"])
+            .args(["-keyout", &format!("{name}.key"), "-out", &format!("{name}.pem")])
+            .output()
+            .expect("openssl CLI");
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
+    fn mq2raw_tls_files_are_parsed_at_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        std::fs::write(path("0.map"), "0A01 IA.AAA BHZ").unwrap();
+        openssl_pair(dir.path(), "ca");
+        openssl_pair(dir.path(), "client");
+        let ec = std::process::Command::new("openssl")
+            .current_dir(dir.path())
+            .args(["ec", "-in", "client.key", "-out", "sec1.key"])
+            .output()
+            .unwrap();
+        assert!(ec.status.success(), "{ec:?}");
+        let junk = "-----BEGIN CERTIFICATE-----\nc2VjcmV0\n-----END CERTIFICATE-----\n";
+        let ca = std::fs::read_to_string(path("ca.pem")).unwrap();
+        std::fs::write(path("bundle.pem"), format!("{junk}{ca}")).unwrap();
+        std::fs::write(path("junk.pem"), junk).unwrap();
+        std::fs::write(path("garbage.pem"), "secret garbage").unwrap();
+
+        let load = |tls: &str| {
+            toml::from_str::<WincrustConfig>(&format!(
+                "[[receivers]]\nname = 'm'\nmaps = ['0.map']\nmq2raw = {{ host = 'h', {tls} }}\n"
+            ))
+            .unwrap()
+            .load_receivers(dir.path())
+        };
+        let client = |cert: &str, key: &str| {
+            format!("ca_file = 'ca.pem', cert_file = '{cert}', key_file = '{key}'")
+        };
+        for good in [
+            "ca_file = 'ca.pem'".to_string(),
+            "ca_file = 'bundle.pem'".to_string(),
+            client("client.pem", "client.key"),
+            client("client.pem", "sec1.key"),
+        ] {
+            if let Err(e) = load(&good) {
+                panic!("{good}: {e}");
+            }
+        }
+        for (tls, file) in [
+            ("ca_file = 'garbage.pem'".to_string(), "garbage.pem"),
+            ("ca_file = 'junk.pem'".to_string(), "junk.pem"),
+            ("ca_file = 'client.key'".to_string(), "client.key"),
+            (client("garbage.pem", "client.key"), "garbage.pem"),
+            (client("client.pem", "garbage.pem"), "garbage.pem"),
+            (client("client.pem", "ca.pem"), "ca.pem"),
+            (client("client.pem", "ca.key"), "ca.key"),
+        ] {
+            let err = load(&tls).err().unwrap_or_else(|| panic!("{tls}: accepted"));
+            assert!(err.starts_with("receiver 'm': "), "{err}");
+            assert!(err.contains(file), "{tls}: {err}");
+            assert!(!err.contains("secret") && !err.contains("BEGIN"), "{err}");
+        }
+    }
+
     #[test]
     fn mq2raw_receivers_are_validated() {
         let ok = "0A01 IA.AAA BHZ";
         let base = "[[receivers]]\nname = 'm'\nmaps = ['0.map']\n";
         let with = |table: &str| format!("{base}mq2raw = {{ {table} }}\n");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("0.map"), ok).unwrap();
+        openssl_pair(dir.path(), "ca");
         let target = |table: &str| {
-            let rx = load(&with(table), &[ok]).unwrap_or_else(|e| panic!("{table}: {e}"));
+            let rx = toml::from_str::<WincrustConfig>(&with(table))
+                .unwrap()
+                .load_receivers(dir.path())
+                .unwrap_or_else(|e| panic!("{table}: {e}"));
             rx[0].mq2raw.as_ref().unwrap().to_string()
         };
         assert_eq!(target("host = 'h'"), "mqtt://h:1883 topic 'win/data'");
-        // Any existing file will do as the CA: its contents are read when connecting.
         assert_eq!(
-            target("host = 'h', topic = 'win/+', qos = 1, ca_file = '0.map'"),
+            target("host = 'h', topic = 'win/+', qos = 1, ca_file = 'ca.pem'"),
             "mqtts://h:8883 topic 'win/+'"
         );
         target("host = 'h', client_id = 'c', username = 'u', password = 'p'");
