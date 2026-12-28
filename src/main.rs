@@ -172,7 +172,7 @@ async fn first_failure(
     }
 }
 
-/// Run all Receivers until `stop` fires, then flush what is buffered.
+/// Run all Receivers until `stop` fires or one of them fails, then flush what is buffered.
 async fn serve(
     receivers: Vec<BoundReceiver>,
     fifo_path: &Path,
@@ -257,15 +257,15 @@ async fn serve(
     let mut summary = tokio::time::interval(SUMMARY_INTERVAL);
     summary.set_missed_tick_behavior(MissedTickBehavior::Delay);
     summary.tick().await;
-    loop {
+    let ended = loop {
         tokio::select! {
-            _ = stop.recv() => break,
-            failure = first_failure(&mut engines, &mut pumps, &mut writers) => return Err(failure),
+            _ = stop.recv() => break Ok(()),
+            failure = first_failure(&mut engines, &mut pumps, &mut writers) => break Err(failure),
             _ = summary.tick() => running.iter().for_each(|r| {
                 r.log_summary();
             }),
         }
-    }
+    };
 
     let _ = shutdown_tx.send(true);
     let drained = tokio::time::timeout(DRAIN_TIMEOUT, async {
@@ -287,7 +287,7 @@ async fn serve(
             &format!("seedcrust did not take all buffered records before shutdown; lost={lost}"),
         );
     }
-    Ok(())
+    ended
 }
 
 fn run() -> Result<(), String> {
@@ -343,6 +343,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::AsyncReadExt;
     use win2sl_codec::win::{ChannelBlock, SecondBlock, WinFormat, choose_sample_size};
     use win2sl_codec::{TzOffset, WinCalendarTime};
 
@@ -397,20 +398,15 @@ mod tests {
         );
     }
 
-    /// A Receiver that dies while running ends `serve`, and so the process, with an error.
-    #[tokio::test]
-    async fn serve_fails_when_a_receiver_dies() {
-        let mut dying = receiver("a", "127.0.0.1:0".parse().unwrap());
-        dying.table = ChannelTable::parse_win2sl_map_bytes(b"0A01 IA.AAA.00 BHZ\n").unwrap();
-        dying.ingest.jitter_secs = 0;
-        // Overflows the flush deadline, so the engine panics on its first mapped data.
-        dying.ingest.max_flush_latency_secs = u64::MAX;
-        let bound = bind_receivers(vec![dying]).unwrap();
-        let Input::Udp(socket) = &bound[0].input else {
+    fn udp_addr(bound: &BoundReceiver) -> SocketAddr {
+        let Input::Udp(socket) = &bound.input else {
             panic!("expected a UDP receiver");
         };
-        let addr = socket.local_addr().unwrap();
+        socket.local_addr().unwrap()
+    }
 
+    /// One second of data on Channel ID 0A01, as a UDP packet.
+    fn packet() -> Vec<u8> {
         let second = win2sl_codec::encode_win1_second_block(&SecondBlock {
             format: WinFormat::Win1,
             time: WinCalendarTime::from_unix_nanos(1_767_225_600_000_000_000, TzOffset::UTC)
@@ -427,9 +423,25 @@ mod tests {
                 minute_packed: false,
             }],
         });
-        let packet = win2sl_codec::udp::encode_unmerged_udp(1, 1, &second.unwrap());
+        win2sl_codec::udp::encode_unmerged_udp(1, 1, &second.unwrap())
+    }
+
+    /// A Receiver whose engine panics on its first mapped data.
+    fn dying_receiver() -> Receiver {
+        let mut dying = receiver("a", "127.0.0.1:0".parse().unwrap());
+        dying.table = ChannelTable::parse_win2sl_map_bytes(b"0A01 IA.AAA.00 BHZ\n").unwrap();
+        dying.ingest.jitter_secs = 0;
+        // Overflows the flush deadline, so the engine panics on its first mapped data.
+        dying.ingest.max_flush_latency_secs = u64::MAX;
+        dying
+    }
+
+    /// A Receiver that dies while running ends `serve`, and so the process, with an error.
+    #[tokio::test]
+    async fn serve_fails_when_a_receiver_dies() {
+        let bound = bind_receivers(vec![dying_receiver()]).unwrap();
         let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
-        sender.send_to(&packet, addr).unwrap();
+        sender.send_to(&packet(), udp_addr(&bound[0])).unwrap();
 
         let dir = tempfile::tempdir().unwrap();
         let (_shutdown, stop) = mpsc::unbounded_channel();
@@ -441,5 +453,44 @@ mod tests {
         .expect("serve kept running without its Receiver");
         let err = served.unwrap_err();
         assert!(err.contains("receiver 'a' failed"), "{err}");
+    }
+
+    /// What the other Receivers still hold is delivered before `serve` returns the failure.
+    #[tokio::test]
+    async fn serve_drains_the_other_receivers_when_one_dies() {
+        let mut healthy = receiver("b", "127.0.0.1:0".parse().unwrap());
+        healthy.table = ChannelTable::parse_win2sl_map_bytes(b"0A01 IA.BBB.00 BHZ\n").unwrap();
+        // Holds the record in the engine until the shutdown flush.
+        healthy.ingest.jitter_secs = 60;
+        healthy.ingest.max_flush_latency_secs = 60;
+        let bound = bind_receivers(vec![healthy, dying_receiver()]).unwrap();
+        let (healthy_addr, dying_addr) = (udp_addr(&bound[0]), udp_addr(&bound[1]));
+
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("wincrust.fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let mut reader = tokio::net::unix::pipe::OpenOptions::new()
+            .open_receiver(&fifo)
+            .unwrap();
+
+        tokio::spawn(async move {
+            let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+            sender.send_to(&packet(), healthy_addr).unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            sender.send_to(&packet(), dying_addr).unwrap();
+        });
+        let (_shutdown, stop) = mpsc::unbounded_channel();
+        let served = tokio::time::timeout(Duration::from_secs(5), serve(bound, &fifo, 4, stop))
+            .await
+            .expect("serve did not return");
+        let err = served.unwrap_err();
+        assert!(err.contains("receiver 'a' failed"), "{err}");
+
+        let mut record = [0u8; 512];
+        tokio::time::timeout(Duration::from_secs(1), reader.read_exact(&mut record))
+            .await
+            .expect("no record delivered")
+            .expect("the healthy Receiver's record was dropped");
     }
 }
