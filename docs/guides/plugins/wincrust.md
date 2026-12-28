@@ -13,7 +13,7 @@
 
 `crustcompd` launches the `wincrust` binary as an out-of-process Plugin and binds its control socket at `$CRUSTCOMP_ROOT/var/run/wincrust.sock`. The binary has no CLI flags of its own; it reads configuration through the Plugin SDK.
 
-- `CRUSTCOMP_ROOT` sets the base directory when the root is not passed in. Defaults to `~/.crustcomp`. Every relative path in the config resolves under it.
+- `CRUSTCOMP_ROOT` sets the base directory when the root is not passed in. Without it, `~/.crustcomp` is used if it exists, then `/var/lib/crustcomp` if it exists, and otherwise `~/.crustcomp`. Every relative path in the config resolves under it.
 - `RUST_LOG` overrides `[logging].level` when it holds a valid `EnvFilter` directive. Logs are JSON on `stderr`.
 - Configuration is resolved in CrustComP's layered order: shipped `defaults.toml`, then `etc/global.toml`, then `etc/plugins/wincrust.toml`.
 
