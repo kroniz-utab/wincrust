@@ -34,6 +34,9 @@ fn idle_without_receivers_and_a_port_held_by_another_process() {
         &format!("[server]\nbind_addr = '127.0.0.1'\nport = {}\n", free_tcp()),
     );
     crust.write("etc/plugins/wincrust.toml", "");
+    crust.run(&["enable", "wincrust"]);
+    let err = crust.try_run(&["start", "wincrust"]).unwrap_err();
+    assert!(err.contains("required dependency 'seedcrust'"), "{err}");
     crust.run(&["enable", "seedcrust", "wincrust"]);
     crust.start();
 

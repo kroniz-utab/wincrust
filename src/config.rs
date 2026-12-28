@@ -274,6 +274,11 @@ mod tests {
         rejects(A, &["0A01 AAA BHZ"], "default_network is not set");
         rejects(A, &["0A01 IA.TOOLONG BHZ"], "station 'TOOLONG'");
         rejects(A, &["0A01 IA.AAA BHZ\n0A01 IA.AAA BHN"], "0A01: duplicate");
+        rejects(
+            &A.replace("['0.map']", "['0.map', '1.map']"),
+            &[ok, "0A01 IA.BBB BHZ"],
+            "1.map: Channel ID 0A01: duplicate",
+        );
         rejects(A, &["0A01 IA.AAA BHZ\n0A02 IA.AAA BHZ"], "already mapped");
         rejects(&both, &[ok, ok], "already mapped by receiver 'a'");
         let same_port = both.replace("port = 2", "port = 1");
