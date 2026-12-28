@@ -8,6 +8,7 @@ Base your branch on `development` and run what CI runs:
 
 ```bash
 python3 -I scripts/test_third_party_licenses.py
+python3 -I scripts/test_release.py
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --bin wincrust --test marketplace --test outage --test version -- \

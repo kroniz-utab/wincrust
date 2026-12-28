@@ -2,7 +2,7 @@
 
 These steps are **not automated**: no CI job builds or publishes a wincrust release. A maintainer runs them. The example is 0.1.0.
 
-Run each block as one bash script, not line by line in your shell: it starts with `set -euo pipefail`, so the first failed command ends it.
+Run each block of steps 1 and 4 as one bash script, not line by line in your shell: it starts with `set -euo pipefail`, so the first failed command ends it.
 
 Release `crustcomp` and `seedcrust` first: the last step installs both.
 
@@ -37,107 +37,30 @@ Open a pull request from `development` to `nightly` and merge it with a **merge 
 
 ## 3. Merge, build, tag and publish
 
-Save this block outside the checkout as `release.sh` and run it in the checkout with the number of the `stable` pull request: `bash ~/release.sh 42`.
-
-It locks one commit, the `stable` merge commit, and does everything for exactly that commit. The rulesets `phase0-freeze-stable` and `phase0-freeze-release-tags` must be disabled for the merge and for the tag. The script disables each only for that step and **restores both, also when something fails**.
+In a clean checkout whose `origin` is `kroniz-utab/wincrust`, with the number of the `stable` pull request and the version:
 
 ```bash
-set -euo pipefail
-version=0.1.0
-tag="v$version"
-repo=kroniz-utab/wincrust
-pr="$1"
-
-ruleset() { # name active|disabled
-  local id
-  id="$(gh api "repos/$repo/rulesets" --jq ".[] | select(.name == \"$1\") | .id")"
-  gh api -X PUT "repos/$repo/rulesets/$id" -f enforcement="$2" --jq '.name + " " + .enforcement'
-}
-restore() {
-  local failed=0
-  ruleset phase0-freeze-stable active || failed=1
-  ruleset phase0-freeze-release-tags active || failed=1
-  [ "$failed" = 0 ] || echo "RESTORE THE RULESETS BY HAND: https://github.com/$repo/rules" >&2
-}
-check="$(mktemp -d)"
-trap 'restore; rm -rf "$check"' EXIT
-
-test -z "$(git status --porcelain)"           # a clean checkout
-
-# Merge, unless an earlier run of this script did.
-if [ "$(gh pr view "$pr" -R "$repo" --json state --jq .state)" != MERGED ]; then
-  ruleset phase0-freeze-stable disabled
-  gh pr merge "$pr" -R "$repo" --merge
-  ruleset phase0-freeze-stable active
-fi
-sha="$(gh pr view "$pr" -R "$repo" --json mergeCommit --jq .mergeCommit.oid)"
-git fetch origin stable
-git merge-base --is-ancestor "$sha" origin/stable
-
-# CI must be green for exactly this commit.
-run=""
-for _ in $(seq 60); do
-  run="$(gh run list -R "$repo" --workflow ci --branch stable --event push --commit "$sha" \
-    --json databaseId --jq '.[0].databaseId // ""')"
-  [ -z "$run" ] || break
-  sleep 5
-done
-test -n "$run"
-gh run watch "$run" -R "$repo" --exit-status
-
-git switch --detach "$sha"
-rm -rf dist
-docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo \
-  -v "$PWD":/src -w /src \
-  rust:1-alpine sh -ec 'cargo build --release --locked --target x86_64-unknown-linux-musl
-    cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" target/x86_64-unknown-linux-musl/release/'
-scripts/package.sh \
-  --archive-base-url "https://github.com/$repo/releases/download/$tag" \
-  --output dist/marketplace.toml \
-  --target x86_64-unknown-linux-musl \
-  --rust-copyright target/x86_64-unknown-linux-musl/release/COPYRIGHT-library.html \
-  target/x86_64-unknown-linux-musl/release/wincrust
-awk -v head="## [$version]" '/^## / { on = index($0, head) == 1; next } on' CHANGELOG.md > dist/notes.md
-grep -q '^- ' dist/notes.md
-
-# The tag, on the locked commit, read back from GitHub.
-remote_tag() { git ls-remote origin "refs/tags/$tag^{}" | cut -f 1; }
-if [ -z "$(remote_tag)" ]; then
-  git tag -f -a "$tag" -m "wincrust $version" "$sha"
-  ruleset phase0-freeze-release-tags disabled
-  git push origin "refs/tags/$tag"
-  ruleset phase0-freeze-release-tags active
-fi
-[ "$(remote_tag)" = "$sha" ]
-
-# A draft first. A published release is never touched; a draft of a failed run is replaced.
-draft="$(gh release view "$tag" -R "$repo" --json isDraft --jq .isDraft 2>/dev/null || true)"
-if [ "$draft" = false ]; then echo "$tag is already published" >&2; exit 1; fi
-if [ "$draft" = true ]; then gh release delete "$tag" -R "$repo" --yes; fi
-gh release create "$tag" -R "$repo" --draft --verify-tag --title "wincrust $version" \
-  --notes-file dist/notes.md "dist/wincrust-$version.tar.zst" dist/marketplace.toml
-
-# Check what GitHub holds, then publish.
-gh release download "$tag" -R "$repo" --dir "$check"
-cmp dist/marketplace.toml "$check/marketplace.toml"
-[ "$(sed -n 's/^sha256 = "\(.*\)"$/\1/p' "$check/marketplace.toml")" = \
-  "$(sha256sum "$check/wincrust-$version.tar.zst" | cut -d' ' -f1)" ]
-tar --zstd -xf "$check/wincrust-$version.tar.zst" -C "$check"
-for file in LICENSE NOTICE THIRD-PARTY-LICENSES.txt; do test -s "$check/$file"; done
-[ "$("$check/wincrust" --version)" = "wincrust $version" ]
-gh release edit "$tag" -R "$repo" --draft=false
-echo "published $tag from $sha"
+scripts/release.sh 42 0.1.0
 ```
 
-Set `CRUSTCOMP_BIN` if the `crustcomp` to pack with is not in `PATH`.
+The script:
 
-If it fails, a draft may be left, which only maintainers see. Fix the cause and run the script again with the same number. A fix in the code needs a new pull request and promotion; a tag that is already on GitHub then has to be removed by hand first, so decide that with care. After any failure check the rulesets:
+1. Changes nothing until `origin` is right, both rulesets (`phase0-freeze-stable`, `phase0-freeze-release-tags`) are `active`, no release or draft exists for the tag and the checks of the pull request are green.
+2. Merges the pull request and waits for green CI of exactly the merge commit.
+3. Builds and packs that commit, tags it, pushes the tag and reads it back.
+4. Creates a draft release, downloads and checks the assets, publishes it and reads it back.
+
+It disables a ruleset only for the merge and for the tag push, and **restores both when it ends, also after a failure**. If it prints `NOT RESTORED`, run the command it shows. After an interruption that gave it no chance to run (power loss, `kill -9`), check them yourself:
 
 ```bash
 gh api repos/kroniz-utab/wincrust/rulesets --jq '.[] | .name + " " + .enforcement'
 ```
 
-**Signing is optional.** To sign, run the script with `WINCRUST_SIGNING_KEY=$HOME/wincrust-signing.pem`; `scripts/package.sh` then says `signed`, not `UNSIGNED`. Read [Menandatangani katalog](../README.md#menandatangani-katalog) first: after one signed release, every later one must be signed with the same key.
+After a failure, fix the cause and run the same command again: a merged pull request and a tag on the right commit are accepted. A leftover draft stops the script, which tells you how to look at it and delete it. A fix in the code needs a new pull request and promotion; a tag that is already on GitHub then has to be removed by hand first, so decide that with care.
+
+`git switch` leaves the checkout on the released commit. Set `CRUSTCOMP_BIN` if the `crustcomp` to pack with is not in `PATH`.
+
+**Signing is optional.** To sign, set `WINCRUST_SIGNING_KEY=$HOME/wincrust-signing.pem` for the script; `scripts/package.sh` then says `signed`, not `UNSIGNED`. Read [Menandatangani katalog](../README.md#menandatangani-katalog) first: after one signed release, every later one must be signed with the same key.
 
 ## 4. Verify from the release URL
 
