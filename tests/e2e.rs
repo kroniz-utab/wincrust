@@ -89,6 +89,24 @@ fn install_gate_two_receivers_and_seedcrust_outage() {
         assert!(!refused.exists());
     }
 
+    // A source file is not the Rust copyright document.
+    let [_, host, _, _] = host_build_args();
+    let out = Command::new(here.join("scripts/package.sh"))
+        .args(["--target", &host, "--rust-copyright"])
+        .arg(here.join("src/main.rs"))
+        .arg("--dist-dir")
+        .arg(refused.join("dist"))
+        .arg(env!("CARGO_BIN_EXE_wincrust"))
+        .env("CRUSTCOMP_BIN", &crust.bin)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("not the Rust standard library"),
+        "{err}"
+    );
+    assert!(!refused.exists());
+
     // Install from the signed Marketplace that `scripts/package.sh` builds.
     let marketplace = crust.dir.path().join("marketplace");
     let key = genkey(crust.dir.path(), "ed25519");

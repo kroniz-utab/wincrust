@@ -2,6 +2,7 @@
 # Pack dist/wincrust-<version>.tar.zst and regenerate marketplace.toml.
 # Usage: scripts/package.sh [--sign-key <ed25519-private-key.pem>] [--archive-base-url <url>] [--output <path>] [--dist-dir <dir>] [--skip-build] [--target <triple> --rust-copyright <file>] [BINARY]
 # A BINARY or --skip-build needs --target and --rust-copyright: those of the build that made it.
+# Whoever packs a prebuilt binary is responsible for passing the file of the same build.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -71,6 +72,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       echo "Usage: $0 [--sign-key <ed25519-private-key.pem>] [--archive-base-url <url>] [--output <path>] [--dist-dir <dir>] [--skip-build] [--target <triple> --rust-copyright <file>] [BINARY]"
+      echo "Whoever packs a prebuilt binary is responsible for passing the file of the same build."
       exit 0
       ;;
     -*)
@@ -176,6 +178,12 @@ fi
   echo "no such file: $RUST_COPYRIGHT" >&2
   exit 1
 }
+# The real document is over a megabyte.
+if ! grep -qF '<title>Copyright notices for The Rust Standard Library</title>' "$RUST_COPYRIGHT" ||
+  (($(stat -c%s "$RUST_COPYRIGHT") < 100000)); then
+  echo "$RUST_COPYRIGHT is not the Rust standard library copyright document (COPYRIGHT-library.html)" >&2
+  exit 1
+fi
 runtime_notices=("$RUST_COPYRIGHT")
 if [[ "$TARGET" == *-musl* ]]; then
   runtime_notices+=(scripts/licenses/musl-COPYRIGHT)
