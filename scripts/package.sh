@@ -81,17 +81,18 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' plugin.toml)
   exit 1
 }
 
-# Check the key before anything is written. The catalog carries the raw 32-byte public
+# Check the key before anything is written. Errors do not repeat the value: it could be the key
+# itself, pasted by mistake. The catalog carries the raw 32-byte public
 # key: what follows the fixed Ed25519 DER prefix.
 public_key=""
 public_key_line=""
 if [[ -n "$SIGN_KEY" ]]; then
   der=$(openssl pkey -in "$SIGN_KEY" -pubout -outform DER 2>/dev/null | od -An -tx1 -v | tr -d ' \n') || {
-    echo "cannot read signing key '$SIGN_KEY'" >&2
+    echo "cannot read the signing key; pass the path of a PEM file" >&2
     exit 1
   }
   [[ "$der" == 302a300506032b6570032100* ]] || {
-    echo "signing key '$SIGN_KEY' is not an Ed25519 private key" >&2
+    echo "the signing key is not an Ed25519 private key" >&2
     exit 1
   }
   public_key="${der:24}"
@@ -124,7 +125,8 @@ fi
 # Marketplace, or an absolute release URL with --archive-base-url. A git checkout cannot
 # be the Marketplace: it is read as a Git Marketplace, clones only committed files, and
 # dist/ is ignored.
-cat > "$OUT_MANIFEST" <<EOF
+new_manifest="$DIST_DIR/marketplace.toml.new"
+cat > "$new_manifest" <<EOF
 [marketplace]
 name = "wincrust"
 description = "Live WIN telemetry receiver for seedcrust"$public_key_line
@@ -136,8 +138,9 @@ sha256 = "$(sha256sum "$archive" | cut -d' ' -f1)"$signature_line
 $(grep -E '^(version|description|crustcomp_api|ipc_proto|os|arch|dependencies) = ' plugin.toml)
 EOF
 
-# Read the catalog back the way crustcomp does, and check it against the archive on disk.
-python3 - "$OUT_MANIFEST" "$archive" "$archive_ref" "$public_key" <<'PY'
+# Read the catalog back the way crustcomp does, and check it against the archive on disk
+# before it replaces the old one.
+python3 - "$new_manifest" "$archive" "$archive_ref" "$public_key" <<'PY'
 import hashlib, subprocess, sys, tempfile, tomllib
 
 manifest_path, archive_path, archive_ref, public_key = sys.argv[1:5]
@@ -170,5 +173,6 @@ if public_key:
 else:
     assert "signature" not in entry, "signature in an unsigned catalog"
 PY
+mv "$new_manifest" "$OUT_MANIFEST"
 
-echo "Updated $OUT_MANIFEST"
+echo "Updated $OUT_MANIFEST ($([[ -n "$SIGN_KEY" ]] && echo signed || echo UNSIGNED))"

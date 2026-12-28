@@ -42,11 +42,18 @@ Tanpa key, katalog tidak ditandatangani. Untuk rilis, maintainer membuat key Ed2
 
 File ini rahasia: simpan offline di tangan maintainer (beserta cadangannya), di luar checkout, dan jangan pernah di-commit.
 
+Untuk rilis di GitHub, tandatangani katalog yang menunjuk URL aset release, lalu unggah arsip dan `dist/marketplace.toml` ke release itu:
+
 ```bash
-scripts/package.sh --sign-key ~/wincrust-signing.pem    # atau env WINCRUST_SIGNING_KEY
+scripts/package.sh --sign-key ~/wincrust-signing.pem \
+  --archive-base-url https://github.com/kroniz-utab/wincrust/releases/download/<tag> \
+  --output dist/marketplace.toml \
+  target/x86_64-unknown-linux-musl/release/wincrust
 ```
 
-Path relatif dibaca dari root repo. Katalog lalu memuat `public_key` dan `signature` arsip. `crustcomp` mengunci (pin) public key itu saat `marketplace add`. Jika key hilang atau diganti, `crustcomp` menolak katalog baru, dan setiap pengguna harus menjalankan `crustcomp marketplace remove wincrust` lalu `marketplace add` lagi.
+Baris terakhir skrip menyebut `signed` atau `UNSIGNED`. Env `WINCRUST_SIGNING_KEY` juga berisi path file key, bukan isinya. Path relatif dibaca dari root repo.
+
+Katalog lalu memuat `public_key` dan `signature` arsip. `crustcomp` mengunci (pin) public key itu saat `marketplace add`, atau saat `marketplace update` berikutnya jika Marketplace didaftarkan sebelum ditandatangani. Setelah itu setiap rilis harus memakai key yang sama. Jika key hilang, diganti, atau lupa dipakai, `crustcomp` menolak katalog baru. Untuk key baru, setiap pengguna harus menjalankan `crustcomp marketplace remove wincrust`, lalu `marketplace add` lagi, dan `crustcomp plugin upgrade wincrust@wincrust` jika wincrust sudah terpasang.
 
 ## Konfigurasi
 
