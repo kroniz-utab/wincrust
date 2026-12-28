@@ -1,8 +1,8 @@
 //! The Marketplace catalog in the repository root installs this Plugin.
 //!
 //! `scripts/package.sh` regenerates `marketplace.toml` from `plugin.toml` and the packed
-//! archive. The end-to-end install test (e2e.rs) stages that catalog with a packed archive
-//! and installs `wincrust@wincrust` through it.
+//! archive. The end-to-end install test (e2e.rs) runs that script with a throwaway key and
+//! installs `wincrust@wincrust` from the signed result.
 
 use std::path::Path;
 

@@ -4,11 +4,41 @@ mod common;
 
 use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
+use std::process::{Command, Output};
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::*;
-use crustcomp_sdk::marketplace::{MarketplaceCatalog, sha256_hex};
+use crustcomp_sdk::marketplace::sha256_hex;
+
+/// Run `scripts/package.sh`, writing the catalog and `dist/` only under `out`.
+fn package(crust: &Crust, key: &Path, out: &Path) -> Output {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/package.sh");
+    Command::new(script)
+        .arg("--sign-key")
+        .arg(key)
+        .arg("--output")
+        .arg(out.join("marketplace.toml"))
+        .arg("--dist-dir")
+        .arg(out.join("dist"))
+        .arg(env!("CARGO_BIN_EXE_wincrust"))
+        .env("CRUSTCOMP_BIN", &crust.bin)
+        .env_remove("WINCRUST_ARCHIVE_BASE_URL")
+        .output()
+        .unwrap()
+}
+
+/// A throwaway private key in `dir`.
+fn genkey(dir: &Path, algorithm: &str) -> std::path::PathBuf {
+    let key = dir.join(format!("{algorithm}.pem"));
+    let status = Command::new("openssl")
+        .args(["genpkey", "-algorithm", algorithm, "-out"])
+        .arg(&key)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    key
+}
 
 #[test]
 fn install_gate_two_receivers_and_seedcrust_outage() {
@@ -20,31 +50,33 @@ fn install_gate_two_receivers_and_seedcrust_outage() {
         supervisor: None,
     };
     crust.run(&["init"]);
-    let wincrust = crust.pack(here, Path::new(env!("CARGO_BIN_EXE_wincrust")), "wincrust");
     let seedcrust = crust.pack(
         &here.join("../seedcrust/plugins/seedcrust"),
         &seedcrust_bin,
         "seedcrust",
     );
 
-    // Install from the Marketplace catalog, with the packed archive placed beside it.
+    // A key that is missing or not Ed25519 is refused before any catalog is written.
+    let refused = crust.dir.path().join("refused");
+    for (key, reason) in [
+        (crust.dir.path().join("absent.pem"), "cannot read"),
+        (genkey(crust.dir.path(), "x25519"), "not an Ed25519"),
+    ] {
+        let out = package(&crust, &key, &refused);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(reason), "{err}");
+        assert!(!refused.exists());
+    }
+
+    // Install from the signed Marketplace that `scripts/package.sh` builds.
     let marketplace = crust.dir.path().join("marketplace");
-    std::fs::create_dir_all(&marketplace).unwrap();
-    let archive_name = "wincrust.tar.zst";
-    std::fs::copy(&wincrust, marketplace.join(archive_name)).unwrap();
-    let catalog_path = here.join("marketplace.toml");
-    let mut catalog = MarketplaceCatalog::from_toml_str(
-        &catalog_path,
-        &std::fs::read_to_string(&catalog_path).unwrap(),
-    )
-    .unwrap();
-    catalog.plugins[0].archive = archive_name.to_string();
-    catalog.plugins[0].sha256 = sha256_hex(&std::fs::read(&wincrust).unwrap());
-    std::fs::write(
-        marketplace.join("marketplace.toml"),
-        catalog.to_toml_string().unwrap(),
-    )
-    .unwrap();
+    let key = genkey(crust.dir.path(), "ed25519");
+    let out = package(&crust, &key, &marketplace);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let source = marketplace.to_str().unwrap();
     crust.run(&["marketplace", "add", "wincrust", source]);
     assert!(
@@ -59,6 +91,42 @@ fn install_gate_two_receivers_and_seedcrust_outage() {
         .unwrap_err();
     assert!(err.contains("seedcrust"), "{err}");
     crust.run(&["plugin", "install", &seedcrust]);
+
+    // A swapped archive (with a matching sha256) or an altered signature is refused.
+    let catalog_path = marketplace.join("marketplace.toml");
+    let archive_path = marketplace.join(concat!(
+        "dist/wincrust-",
+        env!("CARGO_PKG_VERSION"),
+        ".tar.zst"
+    ));
+    let catalog = std::fs::read_to_string(&catalog_path).unwrap();
+    let archive = std::fs::read(&archive_path).unwrap();
+    let swapped = [archive.as_slice(), b"x"].concat();
+    let signature = catalog.split("signature = \"").nth(1).unwrap();
+    let signature = signature.split('"').next().unwrap();
+    let flipped = if signature.starts_with('0') { "1" } else { "0" };
+    for (bytes, altered) in [
+        (
+            &swapped,
+            catalog.replace(&sha256_hex(&archive), &sha256_hex(&swapped)),
+        ),
+        (
+            &archive,
+            catalog.replace(signature, &format!("{flipped}{}", &signature[1..])),
+        ),
+    ] {
+        assert_ne!(altered, catalog);
+        std::fs::write(&archive_path, bytes).unwrap();
+        std::fs::write(&catalog_path, altered).unwrap();
+        crust.run(&["marketplace", "update"]);
+        let err = crust
+            .try_run(&["plugin", "install", "wincrust@wincrust"])
+            .unwrap_err();
+        assert!(err.contains("signature"), "{err}");
+    }
+    std::fs::write(&archive_path, &archive).unwrap();
+    std::fs::write(&catalog_path, &catalog).unwrap();
+    crust.run(&["marketplace", "update"]);
     crust.run(&["plugin", "install", "wincrust@wincrust"]);
     crust
         .try_run(&["plugin", "remove", "seedcrust"])
