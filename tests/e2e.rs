@@ -94,7 +94,11 @@ fn install_gate_two_receivers_and_seedcrust_outage() {
 
     // A swapped archive (with a matching sha256) or an altered signature is refused.
     let catalog_path = marketplace.join("marketplace.toml");
-    let archive_path = marketplace.join("dist/wincrust-0.1.0-dev.tar.zst");
+    let archive_path = marketplace.join(concat!(
+        "dist/wincrust-",
+        env!("CARGO_PKG_VERSION"),
+        ".tar.zst"
+    ));
     let catalog = std::fs::read_to_string(&catalog_path).unwrap();
     let archive = std::fs::read(&archive_path).unwrap();
     let swapped = [archive.as_slice(), b"x"].concat();
