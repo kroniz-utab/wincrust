@@ -94,10 +94,9 @@ class Publish(unittest.TestCase):
         dist.mkdir(parents=True)
         for file in ("LICENSE", "NOTICE", "THIRD-PARTY-LICENSES.txt"):
             (work / file).write_text("text\n")
-        # Says LEAKED when it is run with a token.
-        (work / "wincrust").write_text(
-            f'#!/bin/sh\necho "wincrust {binary_version}${{GH_TOKEN:+ LEAKED}}${{GITHUB_TOKEN:+ LEAKED}}"\n')
-        (work / "wincrust").chmod(0o755)
+        # Leaves a mark when it is run.
+        (work / "wincrust").write_text(f'#!/bin/sh\ntouch "{self.tmp}/ran"\necho wincrust {binary_version}\n')
+        (work / "wincrust").chmod(0o755 if binary_version else 0o644)
         subprocess.run(["tar", "--zstd", "-cf", dist / ARCHIVE, "-C", work, "."], check=True)
         digest = catalog_sha or hashlib.sha256((dist / ARCHIVE).read_bytes()).hexdigest()
         (dist / "marketplace.toml").write_text(
@@ -109,7 +108,7 @@ class Publish(unittest.TestCase):
     def run_case(self, code=None, *args, **changes):
         self.reset(**changes)
         env = dict(os.environ, STUB_ROOT=str(self.tmp), PATH=f"{self.tmp}/bin:{os.environ['PATH']}",
-                   TAG="v0.1.0", GH_TOKEN="t", GITHUB_TOKEN="t", GITHUB_SHA=SHA, GITHUB_OUTPUT=str(self.tmp / "output"))
+                   TAG="v0.1.0", GITHUB_SHA=SHA, GITHUB_OUTPUT=str(self.tmp / "output"))
         process = subprocess.run(["bash", "scripts/publish-release.sh", *args], cwd=self.tmp / "repo",
                                  env=env, capture_output=True, text=True, timeout=60)
         out = process.stdout + process.stderr
@@ -134,6 +133,7 @@ class Publish(unittest.TestCase):
     def test_success(self):
         _, _, state = self.run_case(0)
         self.assertEqual(self.published(state)[0]["assets"], ASSETS)
+        self.assertFalse((self.tmp / "ran").exists(), "the publish job ran the binary")
         self.assertEqual(self.output(), "published=true\n")
 
     def test_every_call_fails_in_turn(self):
@@ -155,7 +155,7 @@ class Publish(unittest.TestCase):
         published = {"tag": SHA, "releases": [{"id": 3, "draft": False, "assets": ASSETS}]}
         self.untouched(0, **published)
         self.assertEqual(self.output(), "published=true\n")
-        for changes in ({"binary_version": "0.0.9"}, {"catalog_sha": "0" * 64},
+        for changes in ({"binary_version": ""}, {"catalog_sha": "0" * 64},
                         {"releases": [{"id": 3, "draft": False, "assets": ASSETS[:1]}]},
                         *({"fail_at": n} for n in range(1, len(self.run_case(0, **published)[2]["calls"]) + 1))):
             with self.subTest(changes):
@@ -176,16 +176,17 @@ class Publish(unittest.TestCase):
         self.untouched(push_url="https://github.com/someone/wincrust")
 
     def test_bad_assets_stay_a_draft(self):
-        for changes in ({"binary_version": "0.0.9"}, {"catalog_sha": "0" * 64},
-                        {"linking": "dynamically linked"}):
+        for changes in ({"binary_version": ""}, {"catalog_sha": "0" * 64}):
             with self.subTest(changes):
                 _, _, state = self.run_case(1, **changes)
                 self.assertTrue(state["releases"][0]["draft"])
 
-    def test_check_mode_calls_no_github(self):
+    def test_check_mode_runs_the_binary_and_calls_no_github(self):
         _, _, state = self.run_case(0, "check", "dist/release")
         self.assertFalse([c for c in state["calls"] if not c.startswith("file ")])
+        self.assertTrue((self.tmp / "ran").exists())
         self.run_case(1, "check", "dist/release", binary_version="0.0.9")
+        self.run_case(1, "check", "dist/release", linking="dynamically linked")
 
 
 if __name__ == "__main__":

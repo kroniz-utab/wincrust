@@ -56,7 +56,7 @@ Unknown keys inside the `mq2raw` table are rejected.
 
 | Key | Type | Default | Description |
 | :--- | :--- | :---: | :--- |
-| `logging.level` | `string` | `"info"` | Log filter. `RUST_LOG` overrides it when set. |
+| `logging.level` | `string` | `"info"` | Filter for library diagnostics on `stderr`; `wincrust`'s own messages are always written. `RUST_LOG` overrides it when set. |
 
 ---
 
@@ -73,9 +73,11 @@ Unknown keys inside the `mq2raw` table are rejected.
 One mapping per line, `#` starts a comment:
 
 ```
-<Channel ID, hex>  <[NET.]STA[.LOC]>  <channel>
+<Channel ID, hex>  <STA | NET.STA | NET.STA.LOC>  <channel>
 <Channel ID, hex>  <NET.STA.LOC.CHA>
 ```
+
+A location needs a network: `JAGI.00` is read as network `JAGI`, station `00`, and is rejected.
 
 Codes are uppercase A-Z or 0-9: network 1-2, station 1-5, location 0-2, channel 3 characters.
 

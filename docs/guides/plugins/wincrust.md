@@ -14,7 +14,7 @@
 `crustcompd` launches the `wincrust` binary as an out-of-process Plugin and binds its control socket at `$CRUSTCOMP_ROOT/var/run/wincrust.sock`. Its only CLI flag is `--version` (or `-V`), which prints the version and exits; it reads configuration through the Plugin SDK.
 
 - `CRUSTCOMP_ROOT` sets the base directory when the root is not passed in. Without it, `~/.crustcomp` is used if it exists, then `/var/lib/crustcomp` if it exists, and otherwise `~/.crustcomp`. Every relative path in the config resolves under it.
-- `RUST_LOG` overrides `[logging].level` when it holds a valid `EnvFilter` directive. Logs are JSON on `stderr`.
+- `wincrust` writes its own messages (start lines, summaries, warnings) to `stdout` as JSON, one per line, whatever the log level. `[logging].level` filters only the diagnostics of its libraries, which go to `stderr`; `RUST_LOG` overrides it when it holds a valid `EnvFilter` directive. `crustcomp logs wincrust` shows both.
 - Configuration is resolved in CrustComP's layered order: shipped `defaults.toml`, then `etc/global.toml`, then `etc/plugins/wincrust.toml`.
 
 Changes to `wincrust.toml` or to a Channel Map need a restart (`crustcomp stop wincrust` then `crustcomp start wincrust`). `crustcomp reload wincrust` applies nothing and only logs a warning that a restart is needed.
@@ -50,7 +50,7 @@ Receivers with no `[[receivers]]` at all leave `wincrust` running and idle, with
 A **Channel Map** assigns each WIN Channel ID to a stream identity (network, station, location, channel). It uses the `win2sl.map` format:
 
 ```
-# <Channel ID, hex>  <[NET.]STA[.LOC]>  <channel>
+# <Channel ID, hex>  <STA | NET.STA | NET.STA.LOC>  <channel>
 0A01  IA.JAGI.00  BHZ
 0A02  IA.JAGI.00  BHN
 
@@ -215,8 +215,8 @@ crustcomp plugin install wincrust@wincrust
 3. Write `$CRUSTCOMP_ROOT/etc/wincrust/a.map`:
 
    ```
-   0A01  JAGI.00  BHZ
-   0A02  JAGI.00  BHN
+   0A01  IA.JAGI.00  BHZ
+   0A02  IA.JAGI.00  BHN
    ```
 
 4. Enable and start both Plugins:
@@ -278,12 +278,13 @@ crustcomp plugin install wincrust@wincrust
 
 ### Verification Checklist
 
-1. Confirm the plugin status: `crustcomp status` shows `wincrust running`.
-2. Watch the log for `receiver 'a' listening on udp://...` (UDP) or `subscribed to mqtts://...` (MQTT). For both, the start line ends with `data waits up to N s`: `N` is `max_wait_secs`, or 10 when unset.
-3. Check that `seedcrust` is reading the FIFO: the summary line must show `seedcrust=connected`, not `waiting`.
-4. Send a test WIN packet to the UDP port or publish one with `raw2mq`, then read it back through SeedLink:
+1. Confirm the plugin status: `crustcomp status` shows a `wincrust` line with `state=running` and `healthy=true`.
+2. Watch the log for the start line: `receiver 'network-a' listening on udp://0.0.0.0:18001 with 2 channel(s), data waits up to 10 s` (UDP), or `receiver 'network-mq' connecting to mqtts://broker.example.org:8883 topic 'win/data' with N channel(s), data waits up to 10 s` followed by `receiver 'network-mq': subscribed to mqtts://broker.example.org:8883 topic 'win/data'` (MQTT). The wait is `max_wait_secs`, or 10 when unset.
+3. Check that `seedcrust` is reading the FIFO: the log shows `feeding seedcrust via`, and the summary line (every 60 seconds) ends with `seedcrust=connected`, not `seedcrust=waiting`.
+4. Open a SeedLink client first, because `DATA` starts at the live edge and does not show records stored earlier:
 
    ```bash
    printf 'STATION JAGI IA\r\nSELECT 00BHZ\r\nDATA\r\nEND\r\n' | nc 127.0.0.1 18000   # keeps printing records; Ctrl+C to stop
    ```
-5. After 60 seconds, read the summary line: `packets` should grow, and `errors`, `unmapped`, `late`, `future` and `duplicate` should stay at 0 for a clean feed.
+5. Then, while it runs, send a WIN packet to the UDP port or publish one with `raw2mq`. The record appears after the wait of step 2.
+6. After 60 seconds, read the summary line: `packets` should grow, and `errors`, `unmapped`, `late`, `future` and `duplicate` should stay at 0 for a clean feed.

@@ -37,10 +37,15 @@ Then configure it: see the [guide](https://github.com/kroniz-utab/wincrust/blob/
 2. Check what can now stop `wincrust` or its data:
    - A WIN second stamped more than 60 seconds ahead of the server clock is now dropped and counted as `future`. If the sender's clock or `tz_offset` is wrong, that is all of its data.
    - The `ca_file`, `cert_file` and `key_file` of `mq2raw` are now checked at start. A file without a usable certificate or key stops `wincrust` from starting.
-3. Upgrade. A node set up before 0.1.0 does not have the official catalog yet, so add it first:
+3. Upgrade. If `crustcomp marketplace list` does not show `official`, add it first:
 
    ```bash
    crustcomp marketplace add official https://raw.githubusercontent.com/kroniz-utab/crustcomp-plugins/main
+   ```
+
+   Then:
+
+   ```bash
    crustcomp plugin upgrade wincrust@official
    crustcomp stop wincrust && crustcomp start wincrust
    ```

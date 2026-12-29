@@ -22,8 +22,9 @@ die() {
     exit 1
 }
 
-# The catalog names this version, URL and digest; the archive has the licence texts and a static
-# binary of this version.
+# The catalog names this version, URL and digest; the archive has the licence texts and the binary.
+# Nothing from the archive is run here: a process started by the job with the write token could read
+# that token from its parent. `check` mode, which has no token, runs the binary.
 check_assets() { # folder
     local file out
     for file in version="\"$version\"" archive="\"$url/$archive\"" \
@@ -35,13 +36,14 @@ check_assets() { # folder
     for file in LICENSE NOTICE THIRD-PARTY-LICENSES.txt; do
         test -s "$out/$file" || die "$file is missing or empty in the archive"
     done
-    # A downloaded binary never gets the token.
-    [ "$(env -u GH_TOKEN -u GITHUB_TOKEN "$out/wincrust" --version)" = "wincrust $version" ] || die "the binary does not say version $version"
-    file "$out/wincrust" | grep -qE 'static(-pie|ally)[ -]linked' || die "wincrust is not a static binary"
+    test -x "$out/wincrust" || die "the binary is missing from the archive"
+    unpacked="$out"
 }
 
 if [ "${1:-}" = check ]; then
     check_assets "${2:?usage: publish-release.sh check <dir>}"
+    [ "$("$unpacked/wincrust" --version)" = "wincrust $version" ] || die "the binary does not say version $version"
+    file "$unpacked/wincrust" | grep -qE 'static(-pie|ally)[ -]linked' || die "wincrust is not a static binary"
     echo "assets ok"
     exit 0
 fi
