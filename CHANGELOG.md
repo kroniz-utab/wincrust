@@ -33,13 +33,19 @@ Then configure it: see the [guide](https://github.com/kroniz-utab/wincrust/blob/
 
 ### Coming from a 0.1.x nightly
 
-If your node runs a `0.1.x` nightly that sorts above 0.1.0, or one with a letter suffix such as `0.1.4b-nightly`, allow the downgrade once and restart. A node set up before 0.1.0 does not have the official catalog yet, so add it first.
+1. Upgrade CrustComP and `seedcrust` to 0.1.0 first, following their release notes.
+2. Check what can now stop `wincrust` or its data:
+   - A WIN second stamped more than 60 seconds ahead of the server clock is now dropped and counted as `future`. If the sender's clock or `tz_offset` is wrong, that is all of its data.
+   - The `ca_file`, `cert_file` and `key_file` of `mq2raw` are now checked at start. A file without a usable certificate or key stops `wincrust` from starting.
+3. Upgrade. A node set up before 0.1.0 does not have the official catalog yet, so add it first:
 
-```bash
-crustcomp marketplace add official https://raw.githubusercontent.com/kroniz-utab/crustcomp-plugins/main
-crustcomp plugin upgrade wincrust@official --allow-downgrade
-crustcomp stop wincrust && crustcomp start wincrust
-```
+   ```bash
+   crustcomp marketplace add official https://raw.githubusercontent.com/kroniz-utab/crustcomp-plugins/main
+   crustcomp plugin upgrade wincrust@official
+   crustcomp stop wincrust && crustcomp start wincrust
+   ```
+
+   If your version sorts above 0.1.0, or has a letter suffix such as `0.1.4b-nightly`, add `--allow-downgrade` to the upgrade once.
 
 ### Known limitations
 

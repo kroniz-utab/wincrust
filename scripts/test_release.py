@@ -94,18 +94,22 @@ class Publish(unittest.TestCase):
         dist.mkdir(parents=True)
         for file in ("LICENSE", "NOTICE", "THIRD-PARTY-LICENSES.txt"):
             (work / file).write_text("text\n")
-        (work / "wincrust").write_text(f"#!/bin/sh\necho wincrust {binary_version}\n")
+        # Says LEAKED when it is run with a token.
+        (work / "wincrust").write_text(
+            f'#!/bin/sh\necho "wincrust {binary_version}${{GH_TOKEN:+ LEAKED}}${{GITHUB_TOKEN:+ LEAKED}}"\n')
         (work / "wincrust").chmod(0o755)
         subprocess.run(["tar", "--zstd", "-cf", dist / ARCHIVE, "-C", work, "."], check=True)
         digest = catalog_sha or hashlib.sha256((dist / ARCHIVE).read_bytes()).hexdigest()
         (dist / "marketplace.toml").write_text(
             f'version = "0.1.0"\narchive = "https://github.com/{REPO}/releases/download/v0.1.0/{ARCHIVE}"\n'
             f'sha256 = "{digest}"\n')
+        if state["releases"]:  # GitHub already holds the assets
+            shutil.copytree(dist, self.tmp / "assets")
 
     def run_case(self, code=None, *args, **changes):
         self.reset(**changes)
         env = dict(os.environ, STUB_ROOT=str(self.tmp), PATH=f"{self.tmp}/bin:{os.environ['PATH']}",
-                   TAG="v0.1.0", GITHUB_SHA=SHA, GITHUB_OUTPUT=str(self.tmp / "output"))
+                   TAG="v0.1.0", GH_TOKEN="t", GITHUB_TOKEN="t", GITHUB_SHA=SHA, GITHUB_OUTPUT=str(self.tmp / "output"))
         process = subprocess.run(["bash", "scripts/publish-release.sh", *args], cwd=self.tmp / "repo",
                                  env=env, capture_output=True, text=True, timeout=60)
         out = process.stdout + process.stderr
@@ -148,8 +152,16 @@ class Publish(unittest.TestCase):
         self.assertIn("Delete it by hand", out)
 
     def test_release_exists(self):
-        self.untouched(0, tag=SHA, releases=[{"id": 3, "draft": False, "assets": ASSETS}])
+        published = {"tag": SHA, "releases": [{"id": 3, "draft": False, "assets": ASSETS}]}
+        self.untouched(0, **published)
         self.assertEqual(self.output(), "published=true\n")
+        for changes in ({"binary_version": "0.0.9"}, {"catalog_sha": "0" * 64},
+                        {"releases": [{"id": 3, "draft": False, "assets": ASSETS[:1]}]},
+                        *({"fail_at": n} for n in range(1, len(self.run_case(0, **published)[2]["calls"]) + 1))):
+            with self.subTest(changes):
+                code, out, _ = self.run_case(**{**published, **changes})
+                self.assertNotEqual(code, 0, out)
+                self.assertEqual(self.output(), "")
 
     def test_tag_exists_elsewhere(self):
         self.untouched(0, tag="c" * 40)

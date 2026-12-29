@@ -35,7 +35,8 @@ check_assets() { # folder
     for file in LICENSE NOTICE THIRD-PARTY-LICENSES.txt; do
         test -s "$out/$file" || die "$file is missing or empty in the archive"
     done
-    [ "$("$out/wincrust" --version)" = "wincrust $version" ] || die "the binary does not say version $version"
+    # A downloaded binary never gets the token.
+    [ "$(env -u GH_TOKEN -u GITHUB_TOKEN "$out/wincrust" --version)" = "wincrust $version" ] || die "the binary does not say version $version"
     file "$out/wincrust" | grep -qE 'static(-pie|ally)[ -]linked' || die "wincrust is not a static binary"
 }
 
@@ -71,6 +72,17 @@ remote_tag() { # the commit of the tag on origin, empty when there is no tag
     awk '$2 ~ /\^\{\}$/ { peeled = $1; next } { plain = $1 } END { print peeled ? peeled : plain }' <<<"$refs"
 }
 
+download_and_check() {
+    gh release download "$tag" -R "$repo" --dir "$work/back"
+    check_assets "$work/back"
+}
+
+read_back() { # id: published, with exactly the two assets
+    local back
+    back="$(gh api "repos/$repo/releases/$1" --jq '.draft, ([.assets[].name] | sort | .[])')"
+    [ "$back" = $'false\nmarketplace.toml\n'"$archive" ] || die "release $1 reads back as: $back"
+}
+
 check_origin
 tagged="$(remote_tag)"
 if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
@@ -83,7 +95,9 @@ case "$found" in
     *true*) die "a draft for $tag exists; nothing was deleted. Look: gh api repos/$repo/releases --jq '.[] | select(.draft)'. Delete it by hand: gh api -X DELETE repos/$repo/releases/<id>, then re-run this job." ;;
     *)
         [ "$tagged" = "$GITHUB_SHA" ] || die "$tag has a release but no tag"
-        # A re-run of the release: check the install again, or a failed check would turn green.
+        # A re-run: check the release again, or a failed read-back would turn green.
+        read_back "${found%%$'\t'*}"
+        download_and_check
         echo "published=true" >>"$GITHUB_OUTPUT"
         exit 0
         ;;
@@ -102,11 +116,9 @@ line="$(releases)"
 IFS=$'\t' read -r id draft <<<"$line"
 [[ $id =~ ^[0-9]+$ && $draft = true && $line != *$'\n'* ]] || die "expected one draft for $tag"
 
-gh release download "$tag" -R "$repo" --dir "$work/back"
+download_and_check
 cmp dist/release/marketplace.toml "$work/back/marketplace.toml"
-check_assets "$work/back"
 
 gh api -X PATCH "repos/$repo/releases/$id" -F draft=false -f make_latest=true >/dev/null
-back="$(gh api "repos/$repo/releases/$id" --jq '.draft, ([.assets[].name] | sort | .[])')"
-[ "$back" = $'false\nmarketplace.toml\n'"$archive" ] || die "release $id reads back as: $back"
+read_back "$id"
 echo "published=true" >>"$GITHUB_OUTPUT"

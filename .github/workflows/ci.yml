@@ -104,9 +104,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: v${{ needs.package.outputs.version }}
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -117,12 +116,27 @@ jobs:
           path: dist/release
       - name: Draft, check and publish, unless this version is already released
         id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.package.outputs.version }}
         run: scripts/publish-release.sh
+
+  # A separate job: what it downloads and runs must not be able to write to the repository.
+  verify-release:
+    if: needs.release.outputs.published == 'true'
+    needs: [package, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Install from the public URLs, start and check health
-        if: steps.publish.outputs.published == 'true'
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
         run: |
           scripts/install-crustcomp.sh "$RUNNER_TEMP/cc"
-          scripts/check-release.sh "$RUNNER_TEMP/cc/bin/crustcomp" "${TAG#v}"
+          scripts/check-release.sh "$RUNNER_TEMP/cc/bin/crustcomp" "$VERSION"
 
   licenses:
     runs-on: ubuntu-latest
