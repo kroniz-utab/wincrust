@@ -332,6 +332,14 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // Before anything else: without this, asking for the version starts the daemon.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version" || arg == "-V")
+    {
+        println!("{PLUGIN_NAME} {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

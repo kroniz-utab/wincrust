@@ -3,7 +3,7 @@ name: ci
 
 on:
   push:
-    branches: [development]
+    branches: [development, nightly, stable]
   pull_request:
 
 permissions:
@@ -22,10 +22,11 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: python3 -I scripts/test_third_party_licenses.py
+      - run: python3 -I scripts/test_release.py
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: >-
-          cargo test --locked --bin wincrust --test marketplace --test outage --
+          cargo test --locked --bin wincrust --test marketplace --test outage --test version --
           --skip stop_with_undeliverable_records_warns_with_the_loss_before_exit
           --skip supervisor_restarts_wincrust_after_it_crashes
 
