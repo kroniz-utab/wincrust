@@ -1,4 +1,4 @@
-# <Channel ID, hex>  <[NET.]STA[.LOC]>  <channel>
+# <Channel ID, hex>  <STA | NET.STA | NET.STA.LOC>  <channel>
 0A01  IA.JAGI.00  BHZ
 0A02  IA.JAGI.00  BHN
 0A03  IA.JAGI.00  BHE

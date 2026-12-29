@@ -6,13 +6,20 @@ CrustComP Plugin yang menerima telemetri WIN real-time lewat UDP atau MQTT dan m
 
 `seedcrust` harus sudah terpasang. Tanpa itu, install ditolak dengan pesan `missing required dependency 'seedcrust'`.
 
-Marketplace didaftarkan lewat URL release HTTPS (marketplace.toml dan arsip Plugin adalah aset release yang sama). Untuk build lokal, katalog dan arsipnya harus berada di folder biasa yang sama: checkout git dibaca sebagai Marketplace Git yang hanya meng-clone file ter-commit, sedangkan `dist/` di-ignore. Karena itu kemas dulu, lalu salin katalog dan arsipnya ke folder biasa:
+Pasang CrustComP dan `seedcrust`, lalu `wincrust`, dari release terbaru:
 
 ```bash
-crustcomp marketplace add wincrust https://github.com/kroniz-utab/wincrust/releases/latest/download
-# atau kunci ke satu tag: .../releases/download/v0.1.0
-crustcomp plugin install wincrust@wincrust
+curl -fsSL https://raw.githubusercontent.com/kroniz-utab/crustcomp/stable/install.sh | bash
+crustcomp plugin install seedcrust
+crustcomp plugin install wincrust
+crustcomp plugin upgrade wincrust   # nanti, untuk versi baru
 ```
+
+Keduanya berasal dari katalog resmi yang didaftarkan oleh `crustcomp init`. Alternatifnya, daftarkan Marketplace milik repo ini: `crustcomp marketplace add wincrust https://github.com/kroniz-utab/wincrust/releases/latest/download` (atau `.../releases/download/v0.1.0` untuk mengunci satu tag).
+
+### Build dari source (untuk developer)
+
+`marketplace.toml` dan arsipnya harus berada di folder biasa yang sama: checkout git dibaca sebagai Marketplace Git yang hanya meng-clone file ter-commit, sedangkan `dist/` di-ignore. Karena itu kemas dulu, lalu salin katalog dan arsipnya ke folder biasa:
 
 ```bash
 scripts/package.sh                      # membuat dist/wincrust-<versi>.tar.zst dan memperbarui marketplace.toml
@@ -35,28 +42,18 @@ scripts/package.sh --target x86_64-unknown-linux-musl \
 
 Binary yang tidak di-build oleh skrip (argumen binary atau `--skip-build`) wajib disertai `--target` dan `--rust-copyright` dari build tersebut, agar teks lisensi di arsip sesuai dengan yang di-link ke binary. Skrip menolak jika binary tidak cocok dengan target.
 
-`marketplace.toml` di root menamai arsip di `dist/` beserta sha256-nya, jadi keduanya harus dikemas dengan `scripts/package.sh` yang sama. `dist/` tidak di-commit. Untuk server lain, salin `marketplace.toml` dan `dist/` ke folder yang sama di sana, lalu jalankan `marketplace add` dan `plugin install` dengan path folder itu. Katalog untuk rilis di GitHub dibuat dengan `scripts/package.sh --archive-base-url https://github.com/kroniz-utab/wincrust/releases/download/<tag>`, sehingga `archive` menunjuk URL aset release, bukan `dist/`. Kedua bentuk katalog diverifikasi ulang oleh skrip terhadap `plugin.toml` dan sha256 arsip sebelum ditulis.
+`marketplace.toml` di root menamai arsip di `dist/` beserta sha256-nya, jadi keduanya harus dikemas dengan `scripts/package.sh` yang sama. `dist/` tidak di-commit. Untuk server lain, salin `marketplace.toml` dan `dist/` ke folder yang sama di sana, lalu jalankan `marketplace add` dan `plugin install` dengan path folder itu. Katalog untuk rilis di GitHub dibuat CI dengan `scripts/package.sh --archive-base-url https://github.com/kroniz-utab/wincrust/releases/download/<tag>`, sehingga `archive` menunjuk URL aset release, bukan `dist/`. Kedua bentuk katalog diverifikasi ulang oleh skrip terhadap `plugin.toml` dan sha256 arsip sebelum ditulis.
 
 ### Menandatangani katalog
 
-Tanpa key, katalog tidak ditandatangani. Untuk rilis, maintainer membuat key Ed25519 satu kali:
+Katalog release di GitHub **tidak ditandatangani**. Untuk Marketplace sendiri, `scripts/package.sh` bisa menandatanganinya dengan key Ed25519:
 
 ```bash
 (umask 077 && openssl genpkey -algorithm ed25519 -out ~/wincrust-signing.pem)
+scripts/package.sh --sign-key ~/wincrust-signing.pem
 ```
 
-File ini rahasia: simpan offline di tangan maintainer (beserta cadangannya), di luar checkout, dan jangan pernah di-commit.
-
-Untuk rilis di GitHub, tandatangani katalog yang menunjuk URL aset release, lalu unggah arsip dan `dist/marketplace.toml` ke release itu:
-
-```bash
-scripts/package.sh --sign-key ~/wincrust-signing.pem \
-  --archive-base-url https://github.com/kroniz-utab/wincrust/releases/download/<tag> \
-  --output dist/marketplace.toml \
-  --target x86_64-unknown-linux-musl \
-  --rust-copyright target/x86_64-unknown-linux-musl/release/COPYRIGHT-library.html \
-  target/x86_64-unknown-linux-musl/release/wincrust
-```
+File ini rahasia: simpan offline (beserta cadangannya), di luar checkout, dan jangan pernah di-commit.
 
 Baris terakhir skrip menyebut `signed` atau `UNSIGNED`. Env `WINCRUST_SIGNING_KEY` juga berisi path file key, bukan isinya. Path relatif dibaca dari root repo.
 
@@ -201,11 +198,13 @@ Peringatan yang perlu ditindaklanjuti:
 - **`buffer_records full`**: data baru sedang terbuang. Hidupkan kembali `seedcrust`, atau naikkan `buffer_records` jika gangguan seperti ini sering lama.
 - **`lost=N`**: saat wincrust berhenti, `N` record belum terkirim dalam 10 detik dan hilang. Agar tidak terulang, pastikan `seedcrust` berjalan sebelum menghentikan wincrust.
 
+Jika `wincrust` dimatikan dengan `kill -9`, sekitar 10 detik data UDP per channel hilang. Jika `seedcrust` yang dimatikan dengan `kill -9`, arsip bisa memuat record ganda, tetapi tidak ada yang hilang dari arsip.
+
 Jika sebuah Receiver gagal, wincrust berhenti dengan error dan Supervisor menyalakannya lagi.
 
 ## Rilis
 
-Langkah rilis untuk maintainer (belum otomatis): [docs/releasing.md](docs/releasing.md).
+Merge pull request ke `stable` menerbitkan release lewat CI. Langkah untuk maintainer: [docs/releasing.md](docs/releasing.md).
 
 ## Pengembangan
 
