@@ -11,7 +11,7 @@
 
 ### 1.1 Entrypoint, Environment & Root
 
-`crustcompd` launches the `wincrust` binary as an out-of-process Plugin and binds its control socket at `$CRUSTCOMP_ROOT/var/run/wincrust.sock`. The binary has no CLI flags of its own; it reads configuration through the Plugin SDK.
+`crustcompd` launches the `wincrust` binary as an out-of-process Plugin and binds its control socket at `$CRUSTCOMP_ROOT/var/run/wincrust.sock`. Its only CLI flag is `--version` (or `-V`), which prints the version and exits; it reads configuration through the Plugin SDK.
 
 - `CRUSTCOMP_ROOT` sets the base directory when the root is not passed in. Without it, `~/.crustcomp` is used if it exists, then `/var/lib/crustcomp` if it exists, and otherwise `~/.crustcomp`. Every relative path in the config resolves under it.
 - `RUST_LOG` overrides `[logging].level` when it holds a valid `EnvFilter` directive. Logs are JSON on `stderr`.
@@ -113,11 +113,12 @@ Each message is one WIN1 second block, `[BCD time][channel blocks]`, which the W
 
 ### 1.5 Ingest FIFO to `seedcrust`
 
-Records leave `wincrust` through the named pipe at `fifo_path` (default `var/run/wincrust.fifo`, resolved under `$CRUSTCOMP_ROOT`), which the operator configures as a `[[drivers.mseedfifo]]` in `seedcrust`. Records enter the Ringbuffer directly, and `seedcrust` 0.1.2 works unmodified.
+Records leave `wincrust` through the named pipe at `fifo_path` (default `var/run/wincrust.fifo`, resolved under `$CRUSTCOMP_ROOT`), which the operator configures as a `[[drivers.mseedfifo]]` in `seedcrust`. Records enter the Ringbuffer directly, and `seedcrust` works unmodified.
 
 - While `seedcrust` is away, records wait in memory, up to `buffer_records` (default `131072`, 512 bytes of data each). New records are dropped once it is full, so UDP keeps being read.
 - Several Receivers share the FIFO. A 512-byte write is below `PIPE_BUF`, so writes stay atomic.
 - There is no acknowledgement: records already handed over when `seedcrust` crashes can be lost. A normal `seedcrust` stop or restart can lose them too: its `mseedfifo` Driver does not drain the pipe, so up to 64 KiB (about 128 records) counted in `records_sent` are discarded.
+- `kill -9` of `wincrust` loses about 10 seconds of UDP data per channel. `kill -9` of `seedcrust` can leave duplicate records in the archive; none are lost from it.
 - On stop, `wincrust` flushes for up to 10 seconds. The Supervisor's stop grace is 15 seconds (`[supervisor] stop_grace_timeout_secs`), so buffered records are reported lost before a `SIGKILL`. Anything still undelivered is logged as `lost=N`.
 
 ---
@@ -166,20 +167,27 @@ If a Receiver fails, `wincrust` exits with an error and the Supervisor restarts 
 
 ### Setup 0: Install from the Marketplace
 
-`wincrust` is published by its own single-Plugin Marketplace (`marketplace.toml` at the repository root). `seedcrust` must be installed first.
+Each GitHub release holds the Plugin archive and its own single-Plugin Marketplace (`marketplace.toml`). `seedcrust` must be installed first.
 
 ```bash
-# From a release (catalog and Plugin archive are assets of the same release):
-crustcomp marketplace add wincrust https://github.com/kroniz-utab/wincrust/releases/latest/download
+curl -fsSL https://raw.githubusercontent.com/kroniz-utab/crustcomp/stable/install.sh | bash
+crustcomp plugin install seedcrust
+crustcomp plugin install wincrust
+crustcomp plugin upgrade wincrust   # later, for a new version
+```
 
-# Or from a local build: package, then copy the catalog and archive into a plain folder
-# (a git checkout is read as a Git Marketplace and would skip the ignored dist/):
+Both come from the official catalog, which `crustcomp init` registers. You can also add this repository's own Marketplace, `https://github.com/kroniz-utab/wincrust/releases/latest/download`, with `crustcomp marketplace add wincrust <url>`.
+
+Developers can build from source instead. Package, then copy the catalog and archive into a plain folder (a git checkout is read as a Git Marketplace and would skip the ignored `dist/`):
+
+```bash
 scripts/package.sh
 mkdir -p /tmp/wincrust-marketplace && cp marketplace.toml /tmp/wincrust-marketplace/ && cp -r dist /tmp/wincrust-marketplace/dist
 crustcomp marketplace add wincrust /tmp/wincrust-marketplace
-
 crustcomp plugin install wincrust@wincrust
 ```
+
+---
 
 ### Setup 1: Minimal UDP Receiver
 
@@ -276,6 +284,6 @@ crustcomp plugin install wincrust@wincrust
 4. Send a test WIN packet to the UDP port or publish one with `raw2mq`, then read it back through SeedLink:
 
    ```bash
-   printf 'HELLO\r\nSTATION IA_JAGI\r\nSELECT 00BHZ\r\nDATA\r\n' | nc 127.0.0.1 18000
+   printf 'STATION JAGI IA\r\nSELECT 00BHZ\r\nDATA\r\nEND\r\n' | nc 127.0.0.1 18000   # keeps printing records; Ctrl+C to stop
    ```
 5. After 60 seconds, read the summary line: `packets` should grow, and `errors`, `unmapped`, `late`, `future` and `duplicate` should stay at 0 for a clean feed.

@@ -17,7 +17,7 @@ cargo test --locked --bin wincrust --test marketplace --test outage --test versi
 cargo deny check licenses
 ```
 
-The other tests need `crustcomp` and `seedcrust` binaries; see [README.md](README.md).
+The other tests need `crustcomp` and `seedcrust` binaries; see [README.md](README.md). CI runs them in the `e2e` job against the released binaries.
 
 ## Provenance
 

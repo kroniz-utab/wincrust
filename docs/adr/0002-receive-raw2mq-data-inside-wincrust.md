@@ -6,7 +6,7 @@ status: accepted
 
 Some networks send WIN data through an MQTT broker with `raw2mq`. A Receiver takes it with an `mq2raw` table in place of `port`, and `wincrust` subscribes to the broker itself. Each message is one WIN1 second block, `[BCD time][channel blocks]`, which `win2sl-codec` already decodes, so Channel Maps, reordering, miniSEED packing and the Ingest FIFO are shared with UDP.
 
-The engine gets messages through `IngestEngine::spawn_with_payloads` in `win2sl-ingest`, a channel in place of its UDP socket. This needs a `win2sc` that has that function.
+The engine gets messages through `IngestEngine::spawn_with_payloads` in `win2sl-ingest`, a channel in place of its UDP socket. This needs `win2sl-ingest` 0.1.2 or later.
 
 ## Considered Options
 
